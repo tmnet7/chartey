@@ -267,7 +267,7 @@ class TradeItem:
 @dataclass
 class FileEntry:
     path: str
-    kind: str          # "stockchart" | "highspeed" | "standard" | "stockorder"
+    kind: str          # "stockchart" | "stockorder"
     codes: List[str] = field(default_factory=list)
     names: Dict[str, str] = field(default_factory=dict)
     dates: List[str] = field(default_factory=list)
@@ -325,25 +325,6 @@ def classify_csv(path: str) -> Optional[FileEntry]:
         return FileEntry(path=path, kind="stockchart",
                          codes=sorted(codes), names=names, dates=sorted(dates))
 
-    # 3. ネットストック・ハイスピード CSV (日付,時間,始値,高値,安値,終値,出来高 or cp932)
-    if {"日付", "始値", "終値"}.issubset(hdr_set) and ("時間" in hdr_set or "時刻" in hdr_set):
-        m = re.search(r"(\d{4})", os.path.basename(path))
-        code = m.group(1) if m else "UNKNOWN"
-        full = read_csv_rows(path)
-        idx_date = hdr.index("日付")
-        dates = sorted({normalize_date(r[idx_date]) for r in full[1:] if len(r) > idx_date})
-        return FileEntry(path=path, kind="highspeed", codes=[code], names={}, dates=dates)
-
-    # 4. Standard CSV (datetime,open,high,low,close,volume)
-    lower_hdr = {c.lower() for c in hdr}
-    if {"datetime", "open", "high", "low", "close"}.issubset(lower_hdr):
-        m = re.search(r"(\d{4})", os.path.basename(path))
-        code = m.group(1) if m else "UNKNOWN"
-        full = read_csv_rows(path)
-        idx_dt = [c.lower() for c in hdr].index("datetime")
-        dates = sorted({normalize_date(r[idx_dt].split()[0]) for r in full[1:] if len(r) > idx_dt and r[idx_dt]})
-        return FileEntry(path=path, kind="standard", codes=[code], names={}, dates=dates)
-
     return None
 
 
@@ -372,7 +353,7 @@ def load_chart_data(entries: List[FileEntry], target_code: str, target_date: str
     records = []
     used_files = 0
     for e in entries:
-        if e.kind not in ("stockchart", "highspeed", "standard"):
+        if e.kind != "stockchart":
             continue
         if target_code not in e.codes or target_date not in e.dates:
             continue
@@ -405,52 +386,7 @@ def load_chart_data(entries: List[FileEntry], target_code: str, target_date: str
                     "volume": to_float(r[iv]) if iv >= 0 and len(r) > iv else 0.0,
                 })
 
-        elif e.kind == "highspeed":
-            idt = hdr.index("日付")
-            itm = hdr.index("時間") if "時間" in hdr else hdr.index("時刻")
-            io, ih, il, icl = hdr.index("始値"), hdr.index("高値"), hdr.index("安値"), hdr.index("終値")
-            iv = hdr.index("出来高") if "出来高" in hdr else -1
-            for r in rows[1:]:
-                if len(r) <= max(idt, itm, io, ih, il, icl):
-                    continue
-                d = normalize_date(r[idt])
-                if d != target_date:
-                    continue
-                tm = normalize_time(r[itm])
-                records.append({
-                    "datetime": f"{d} {tm}",
-                    "time_str": tm,
-                    "open": to_float(r[io]),
-                    "high": to_float(r[ih]),
-                    "low": to_float(r[il]),
-                    "close": to_float(r[icl]),
-                    "volume": to_float(r[iv]) if iv >= 0 and len(r) > iv else 0.0,
-                })
 
-        elif e.kind == "standard":
-            lh = [c.lower() for c in hdr]
-            idt = lh.index("datetime")
-            io, ih, il, icl = lh.index("open"), lh.index("high"), lh.index("low"), lh.index("close")
-            iv = lh.index("volume") if "volume" in lh else -1
-            for r in rows[1:]:
-                if len(r) <= max(idt, io, ih, il, icl):
-                    continue
-                parts = r[idt].split()
-                if not parts:
-                    continue
-                d = normalize_date(parts[0])
-                if d != target_date:
-                    continue
-                tm = normalize_time(parts[1]) if len(parts) > 1 else "09:00"
-                records.append({
-                    "datetime": f"{d} {tm}",
-                    "time_str": tm,
-                    "open": to_float(r[io]),
-                    "high": to_float(r[ih]),
-                    "low": to_float(r[il]),
-                    "close": to_float(r[icl]),
-                    "volume": to_float(r[iv]) if iv >= 0 and len(r) > iv else 0.0,
-                })
 
     if not records:
         return pd.DataFrame(), used_files
@@ -630,7 +566,7 @@ def generate_auto_comments(df_view: pd.DataFrame, session: str) -> List[Tuple[st
             pm0 = pm_rows.iloc[0]
             comments.append((pm0["time_str"], f"後場寄り {fmt_price(pm0['open'])}円"))
     last = df_view.iloc[-1]
-    end_lbl = "前場引け" if session == "am" else "大引け"
+    end_lbl = "前場引け" if session == "am" else ("大引け" if last["time_str"] >= "15:25" else "最終足")
     comments.append((last["time_str"], f"{end_lbl} {fmt_price(last['close'])}円"))
     return comments
 
@@ -1010,7 +946,7 @@ class CharteyWindow(QMainWindow):
 
         self._on_ticker_changed()
 
-        n_chart = sum(1 for e in self.entries if e.kind in ("stockchart", "highspeed", "standard"))
+        n_chart = sum(1 for e in self.entries if e.kind == "stockchart")
         n_order = sum(1 for e in self.entries if e.kind == "stockorder")
         self.status_lbl.setText(
             f"フォルダスキャン完了：1分足CSV {n_chart}件 / 注文照会CSV {n_order}件（銘柄 {len(self.ticker_dates)}件）"
