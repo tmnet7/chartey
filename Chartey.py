@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Chartey — 今日のトレードを振り返ろう（v0.3）
+Chartey — 今日のトレードを振り返ろう（v0.3.1）
 松井証券（新お客様サイト 株式チャートCSV / 株式注文照会CSV）特化
 1分足リプレイ＆トレード振り返りツール
 """
@@ -479,10 +479,21 @@ def load_executions(entries: List[FileEntry], target_code: str, target_date: str
     return result, used_files
 
 
+def _credit_bucket(cat: str) -> str:
+    """Normalize credit category so 一日信用 / 半年(制度) / 無期限 never mix in FIFO."""
+    if "一日" in cat:
+        return "一日"
+    if "半年" in cat or "制度" in cat:
+        return "半年"
+    if "無期限" in cat:
+        return "無期限"
+    return cat.replace("新規", "").replace("返済", "").strip("()（） ")
+
+
 def pair_executions(execs: List[Execution]) -> List[TradeItem]:
-    """Pair 新規 <-> 返済 via FIFO; keep unpaired (e.g. 現物) as one-sided items."""
-    open_buy: deque = deque()   # [(Execution, remaining_qty)]
-    open_sell: deque = deque()
+    """Pair 新規 <-> 返済 via FIFO separated by credit category; keep unpaired as one-sided items."""
+    open_buy: Dict[str, deque] = {}   # bucket -> deque([[Execution, remaining_qty]])
+    open_sell: Dict[str, deque] = {}
     items: List[TradeItem] = []
 
     def is_open(cat: str) -> bool:
@@ -493,14 +504,14 @@ def pair_executions(execs: List[Execution]) -> List[TradeItem]:
 
     seq = 1
     for ex in execs:
+        bkt = _credit_bucket(ex.category)
         if is_open(ex.category):
-            if ex.side == "買":
-                open_buy.append([ex, ex.qty])
-            else:
-                open_sell.append([ex, ex.qty])
+            target = open_buy if ex.side == "買" else open_sell
+            target.setdefault(bkt, deque()).append([ex, ex.qty])
         elif is_close(ex.category):
             rem = ex.qty
-            pool = open_sell if ex.side == "買" else open_buy
+            target_map = open_sell if ex.side == "買" else open_buy
+            pool = target_map.get(bkt)
             while rem > 0 and pool:
                 entry_ex, e_rem = pool[0]
                 matched = min(rem, e_rem)
@@ -529,7 +540,7 @@ def pair_executions(execs: List[Execution]) -> List[TradeItem]:
                     pool.popleft()
             if rem > 0:
                 items.append(TradeItem(
-                    no=f"・",
+                    no="・",
                     is_paired=False,
                     entry_time=ex.time,
                     entry_side=ex.side,
@@ -550,17 +561,18 @@ def pair_executions(execs: List[Execution]) -> List[TradeItem]:
             ))
 
     # Any remaining open positions stay as unpaired cards
-    for pool in (open_buy, open_sell):
-        for entry_ex, e_rem in pool:
-            items.append(TradeItem(
-                no="建",
-                is_paired=False,
-                entry_time=entry_ex.time,
-                entry_side=entry_ex.side,
-                entry_price=entry_ex.price,
-                qty=e_rem,
-                category=entry_ex.category,
-            ))
+    for target_map in (open_buy, open_sell):
+        for pool in target_map.values():
+            for entry_ex, e_rem in pool:
+                items.append(TradeItem(
+                    no="建",
+                    is_paired=False,
+                    entry_time=entry_ex.time,
+                    entry_side=entry_ex.side,
+                    entry_price=entry_ex.price,
+                    qty=e_rem,
+                    category=entry_ex.category,
+                ))
 
     items.sort(key=lambda t: (t.entry_time, 0 if t.is_paired else 1))
     return items
@@ -748,7 +760,7 @@ class CharteyWindow(QMainWindow):
         self.timer.timeout.connect(self._on_replay_tick)
 
         self.icon_path = resolve_icon_path()
-        self.setWindowTitle("Chartey — 今日のトレードを振り返ろう")
+        self.setWindowTitle("Chartey v0.3.1 — 今日のトレードを振り返ろう")
         if self.icon_path:
             self.setWindowIcon(QIcon(self.icon_path))
         self.resize(1460, 880)
@@ -1519,6 +1531,7 @@ class CharteyWindow(QMainWindow):
             self.msg_list_vbox.addStretch(1)
             return
 
+        cur_time = df_v.iloc[-1]["time_str"] if len(df_v) > 0 else "99:99"
         cum = 0.0
         for _, _, kind, payload in events:
             if kind == "auto":
@@ -1534,7 +1547,15 @@ class CharteyWindow(QMainWindow):
                 self.msg_list_vbox.addWidget(card)
             else:
                 tr: TradeItem = payload
-                if tr.is_paired:
+                is_still_open_in_replay = (
+                    self.replay_idx is not None and tr.is_paired and tr.exit_time > cur_time
+                )
+                if is_still_open_in_replay:
+                    c_fg = t["accent"]
+                    head_txt = f"{tr.no}  {tr.entry_time}〜  {tr.qty}株"
+                    pnl_txt = "保有中"
+                    detail_txt = f"{tr.entry_side} {fmt_price(tr.entry_price)}円（未決済・リプレイ中）"
+                elif tr.is_paired:
                     cum += tr.pnl
                     c_fg = t["win_fg"] if tr.pnl > 0 else (t["loss_fg"] if tr.pnl < 0 else t["muted"])
                     head_txt = f"{tr.no}  {tr.entry_time}→{tr.exit_time}  {tr.qty}株"
@@ -1550,6 +1571,8 @@ class CharteyWindow(QMainWindow):
                     detail_txt = f"{tr.entry_side} {fmt_price(tr.entry_price)}円（損益対象外）"
 
                 card = QFrame()
+                card.setMinimumHeight(46)
+                card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
                 card.setStyleSheet(
                     f"QFrame {{ background: {t['card']}; border: 1px solid {t['border']}; "
                     f"border-left: 4px solid {c_fg}; border-radius: 6px; }}"
