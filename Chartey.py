@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Chartey — 今日のトレードを振り返ろう（v0.3.1）
+Chartey — 今日のトレードを振り返ろう（v0.3.2）
 松井証券（新お客様サイト 株式チャートCSV / 株式注文照会CSV）特化
 1分足リプレイ＆トレード振り返りツール
 """
@@ -574,7 +574,12 @@ def pair_executions(execs: List[Execution]) -> List[TradeItem]:
                     category=entry_ex.category,
                 ))
 
-    items.sort(key=lambda t: (t.entry_time, 0 if t.is_paired else 1))
+    items.sort(key=lambda t: (t.entry_time, t.exit_time or "99:99", 0 if t.is_paired else 1))
+    seq_no = 1
+    for it in items:
+        if it.is_paired:
+            it.no = f"#{seq_no}"
+            seq_no += 1
     return items
 
 
@@ -760,7 +765,7 @@ class CharteyWindow(QMainWindow):
         self.timer.timeout.connect(self._on_replay_tick)
 
         self.icon_path = resolve_icon_path()
-        self.setWindowTitle("Chartey v0.3.1 — 今日のトレードを振り返ろう")
+        self.setWindowTitle("Chartey v0.3.2 — 今日のトレードを振り返ろう")
         if self.icon_path:
             self.setWindowIcon(QIcon(self.icon_path))
         self.resize(1460, 880)
@@ -1822,8 +1827,8 @@ class CharteyWindow(QMainWindow):
         vis_yrange = max(vis_hi - vis_lo, 10.0)
         min_body = vis_yrange * 0.004
 
-        gs = self.fig.add_gridspec(2, 1, height_ratios=[3.2, 1.0], hspace=0.06,
-                                   left=0.065, right=0.985, top=0.915, bottom=0.075)
+        gs = self.fig.add_gridspec(2, 1, height_ratios=[3.2, 1.0], hspace=0.14,
+                                   left=0.072, right=0.985, top=0.915, bottom=0.075)
         ax1 = self.fig.add_subplot(gs[0])
         ax2 = self.fig.add_subplot(gs[1], sharex=ax1)
         self._ax1 = ax1
@@ -1902,8 +1907,11 @@ class CharteyWindow(QMainWindow):
         y_pad_hi = vis_yrange * 0.10
         ax1.set_ylim(min(vis_lo - y_pad_lo, min_y_used - vis_yrange * 0.045),
                      max(vis_hi + y_pad_hi, max_y_used + vis_yrange * 0.055))
-        ax1.set_ylabel("株価 (円)", color=t["muted"], fontsize=8.5)
-        ax2.set_ylabel("出来高 (万株)", color=t["muted"], fontsize=8.5)
+        # Horizontal Y-axis unit labels (Japanese stock-chart style, avoids cramped vertical text)
+        ax1.text(-0.008, 1.018, "株価(円)", transform=ax1.transAxes,
+                 ha="right", va="bottom", color=t["muted"], fontsize=8.5, fontweight="bold")
+        ax2.text(-0.008, 1.04, "出来高(万株)", transform=ax2.transAxes,
+                 ha="right", va="bottom", color=t["muted"], fontsize=8.0, fontweight="bold")
         ax1.tick_params(axis="x", labelbottom=False)
 
         if handles:
