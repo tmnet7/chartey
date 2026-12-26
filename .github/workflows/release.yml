@@ -1,0 +1,69 @@
+name: Build and Release Chartey.exe
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build Chartey.exe with PyInstaller
+        run: pyinstaller --noconfirm --onefile --windowed --name Chartey --icon Chartey.ico --add-data "Chartey.png;." Chartey.py
+
+      - name: Upload build artifact (for manual test runs)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Chartey-windows-exe
+          path: dist/Chartey.exe
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $isPre = $tag -match "-(proto|alpha|beta|rc)"
+          if ($isPre) {
+            $notes = @(
+              "## Chartey $tag (Prototype)",
+              "",
+              "> [!WARNING]",
+              "> このソフトウェアは開発途中で、現状はプロトタイプです。",
+              "",
+              "### 使い方",
+              '1. 下の **Assets** から `Chartey.exe` をダウンロードして実行してください（Pythonのインストール不要）。',
+              "2. Windows SmartScreen の警告が出た場合は「詳細情報」→「実行」を押してください。",
+              "3. 松井証券CSVのダウンロード手順などは README をご覧ください。"
+            ) -join "`n"
+            gh release create $tag dist/Chartey.exe --title "Chartey $tag" --notes $notes --prerelease
+          } else {
+            $notes = @(
+              "## Chartey $tag",
+              "",
+              "### 使い方",
+              '1. 下の **Assets** から `Chartey.exe` をダウンロードして実行してください（Pythonのインストール不要）。',
+              "2. Windows SmartScreen の警告が出た場合は「詳細情報」→「実行」を押してください。",
+              "3. 詳しい使い方は README をご覧ください。"
+            ) -join "`n"
+            gh release create $tag dist/Chartey.exe --title "Chartey $tag" --notes $notes
+          }
