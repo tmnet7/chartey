@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Chartey — 今日のトレードを振り返ろう（v0.2）
+Chartey — 今日のトレードを振り返ろう（v0.3）
 松井証券（新お客様サイト 株式チャートCSV / 株式注文照会CSV）特化
 1分足リプレイ＆トレード振り返りツール
 """
@@ -25,37 +25,60 @@ from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 import matplotlib.font_manager as fm
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtCore import Qt, QTimer, QDir
+from PySide6.QtGui import QIcon, QPixmap, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
-    QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-    QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QFileDialog, QFileSystemModel,
+    QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea,
+    QSizePolicy, QSplitter, QTreeView, QVBoxLayout, QWidget,
 )
 
-# Register Japanese fonts when available (Linux VM + Windows)
-for _fp in [
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-    r"C:\Windows\Fonts\meiryo.ttc",
-    r"C:\Windows\Fonts\YuGothM.ttc",
-    r"C:\Windows\Fonts\msgothic.ttc",
-]:
-    if os.path.exists(_fp):
-        try:
-            fm.fontManager.addfont(_fp)
-        except Exception:
-            pass
+def _configure_fonts() -> Tuple[List[str], str]:
+    """Register and select verified Japanese fonts to prevent missing-glyph warnings."""
+    candidate_files = [
+        r"C:\Windows\Fonts\meiryo.ttc",
+        r"C:\Windows\Fonts\YuGothM.ttc",
+        r"C:\Windows\Fonts\YuGothR.ttc",
+        r"C:\Windows\Fonts\BIZ-UDGothicR.ttc",
+        r"C:\Windows\Fonts\msgothic.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/ipafont-gothic/ipagp.ttf",
+    ]
+    for fp in candidate_files:
+        if os.path.exists(fp):
+            try:
+                fm.fontManager.addfont(fp)
+            except Exception:
+                pass
 
-if os.name == "nt":
-    FONT_FAMILY = ["Meiryo", "Yu Gothic UI", "Yu Gothic", "Noto Sans CJK JP", "DejaVu Sans"]
-    QT_FONT = "Meiryo"
-else:
-    FONT_FAMILY = ["Noto Sans CJK JP", "DejaVu Sans"]
-    QT_FONT = "Noto Sans CJK JP"
+    installed = {f.name for f in fm.fontManager.ttflist}
+    if os.name == "nt":
+        preferred = [
+            "Meiryo", "Yu Gothic", "BIZ UDGothic", "MS Gothic",
+            "MS PGothic", "Noto Sans CJK JP", "DejaVu Sans",
+        ]
+    else:
+        preferred = [
+            "Noto Sans CJK JP", "IPAexGothic", "IPAPGothic",
+            "VL Gothic", "TakaoPGothic", "DejaVu Sans",
+        ]
 
-matplotlib.rcParams["font.family"] = FONT_FAMILY
-matplotlib.rcParams["axes.unicode_minus"] = False
+    resolved = [name for name in preferred if name in installed]
+    if not resolved:
+        resolved = ["DejaVu Sans"]
+    elif "DejaVu Sans" not in resolved:
+        resolved.append("DejaVu Sans")
+
+    matplotlib.rcParams["font.family"] = "sans-serif"
+    matplotlib.rcParams["font.sans-serif"] = resolved
+    matplotlib.rcParams["axes.unicode_minus"] = False
+    qt_font = resolved[0] if resolved[0] != "DejaVu Sans" else ("Meiryo" if os.name == "nt" else "Noto Sans CJK JP")
+    return resolved, qt_font
+
+
+FONT_FAMILY, QT_FONT = _configure_fonts()
 
 CONFIG_PATH = Path.home() / ".chartey_config.json"
 
@@ -573,6 +596,117 @@ def generate_auto_comments(df_view: pd.DataFrame, session: str) -> List[Tuple[st
 
 # ── Main Window ──────────────────────────────────────────────────
 
+
+class FolderPickerDialog(QDialog):
+    """Tree-style folder picker matching Chartey theme with live CSV detection preview."""
+
+    def __init__(self, start_dir: str, theme_name: str = "dark", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("CSVフォルダを選択")
+        self.resize(560, 460)
+        self.selected_path = start_dir if os.path.isdir(start_dir) else str(Path.home())
+
+        t = THEMES.get(theme_name, THEMES["dark"])
+        self.setStyleSheet(f"""
+            QDialog {{ background: {t['bg']}; color: {t['text']}; font-family: '{QT_FONT}'; }}
+            QLabel {{ color: {t['text']}; }}
+            QLabel#muted {{ color: {t['muted']}; font-size: 12px; }}
+            QLabel#preview {{ color: {t['accent']}; font-size: 12px; font-weight: bold; }}
+            QTreeView {{
+                background: {t['panel']}; color: {t['text']};
+                border: 1px solid {t['border']}; border-radius: 6px;
+                selection-background-color: {t['accent']}; selection-color: #FFFFFF;
+                outline: 0;
+            }}
+            QTreeView::item {{ padding: 4px 2px; }}
+            QPushButton {{
+                background: {t['card']}; color: {t['text']};
+                border: 1px solid {t['border']}; border-radius: 6px;
+                padding: 6px 16px; font-weight: bold;
+            }}
+            QPushButton:hover {{ border-color: {t['accent']}; }}
+            QPushButton#primary {{
+                background: {t['accent']}; color: #FFFFFF; border-color: {t['accent']};
+            }}
+        """)
+
+        vbox = QVBoxLayout(self)
+        vbox.setContentsMargins(14, 14, 14, 14)
+        vbox.setSpacing(10)
+
+        hdr = QLabel("松井証券のCSV（stockchart / stockorder）を入れたフォルダを選択してください")
+        hdr.setObjectName("muted")
+        vbox.addWidget(hdr)
+
+        self.model = QFileSystemModel(self)
+        self.model.setFilter(QDir.Dirs | QDir.NoDotAndDotDot)
+        self.model.setRootPath("")
+
+        self.tree = QTreeView(self)
+        self.tree.setModel(self.model)
+        self.tree.setHeaderHidden(True)
+        for col in (1, 2, 3):
+            self.tree.hideColumn(col)
+        self.tree.setAnimated(False)
+        self.tree.setIndentation(18)
+
+        idx = self.model.index(self.selected_path)
+        if idx.isValid():
+            self.tree.setCurrentIndex(idx)
+            self.tree.expand(idx)
+            self.tree.scrollTo(idx)
+
+        self.tree.selectionModel().currentChanged.connect(self._on_selected)
+        vbox.addWidget(self.tree, 1)
+
+        self.path_lbl = QLabel(self.selected_path)
+        self.path_lbl.setWordWrap(True)
+        vbox.addWidget(self.path_lbl)
+
+        self.preview_lbl = QLabel("")
+        self.preview_lbl.setObjectName("preview")
+        vbox.addWidget(self.preview_lbl)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        b_cancel = QPushButton("キャンセル")
+        b_cancel.clicked.connect(self.reject)
+        b_ok = QPushButton("このフォルダを選択")
+        b_ok.setObjectName("primary")
+        b_ok.clicked.connect(self.accept)
+        btn_row.addWidget(b_cancel)
+        btn_row.addWidget(b_ok)
+        vbox.addLayout(btn_row)
+
+        self._update_preview(self.selected_path)
+
+    def _on_selected(self, current, _previous):
+        p = self.model.filePath(current)
+        if p and os.path.isdir(p):
+            self.selected_path = p
+            self.path_lbl.setText(p)
+            self._update_preview(p)
+
+    def _update_preview(self, folder: str):
+        try:
+            charts = 0
+            orders = 0
+            for fp in Path(folder).glob("*.csv"):
+                nm = fp.name.lower()
+                if nm.startswith("stockchart"):
+                    charts += 1
+                elif nm.startswith("stockorder"):
+                    orders += 1
+            if charts > 0 or orders > 0:
+                self.preview_lbl.setText(
+                    f"検出された松井CSV: 1分足(stockchart) {charts}件 / 注文照会(stockorder) {orders}件"
+                )
+            else:
+                self.preview_lbl.setText("このフォルダにはまだ対象CSVが見つかりません（空フォルダでも選択可能）")
+        except Exception:
+            self.preview_lbl.setText("")
+
+
 class CharteyWindow(QMainWindow):
     def __init__(self, initial_folder: Optional[str] = None):
         super().__init__()
@@ -595,8 +729,21 @@ class CharteyWindow(QMainWindow):
         self.show_ma_vwap = True
         self.show_ref_line = False
 
-        # Replay state
+        # Replay & Viewport (Zoom/Pan/Hover) state
         self.replay_idx: Optional[int] = None
+        self.view_bars: Optional[int] = None      # None = full session; int = fixed candle count
+        self.view_right: Optional[float] = None   # Right edge X when manually panned
+        self.auto_follow: bool = True             # Auto-follow right edge when stepping/replaying
+        self._pan_active: bool = False
+        self._pan_start_x: float = 0.0
+        self._pan_start_right: float = 0.0
+        self._current_df: pd.DataFrame = pd.DataFrame()
+        self._current_trades: List[TradeItem] = []
+        self._ax1 = None
+        self._hover_points: List[Tuple[float, float, str, str]] = []
+        self._hover_annot = None
+        self._last_xlim: Tuple[float, float] = (-2.0, 60.0)
+
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._on_replay_tick)
 
@@ -607,6 +754,7 @@ class CharteyWindow(QMainWindow):
         self.resize(1460, 880)
 
         self._build_ui()
+        self._setup_shortcuts()
         self.apply_theme()
         self.rescan_folder(auto_load=False)
 
@@ -744,6 +892,11 @@ class CharteyWindow(QMainWindow):
         self.fig = Figure(figsize=(10, 5.8), dpi=100)
         self.canvas = FigureCanvas(self.fig)
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.canvas.setFocusPolicy(Qt.ClickFocus)
+        self.canvas.mpl_connect("scroll_event", self._on_canvas_scroll)
+        self.canvas.mpl_connect("button_press_event", self._on_canvas_press)
+        self.canvas.mpl_connect("button_release_event", self._on_canvas_release)
+        self.canvas.mpl_connect("motion_notify_event", self._on_canvas_motion)
         chart_vbox.addWidget(self.canvas)
         splitter.addWidget(chart_frame)
 
@@ -841,10 +994,41 @@ class CharteyWindow(QMainWindow):
         self.ref_btn = QPushButton("基準線")
         self.ref_btn.setObjectName("tool_btn")
         self.ref_btn.clicked.connect(self.toggle_ref_line)
-        for b in (self.lbl_btn, self.ma_btn, self.ref_btn):
+        self.zoom_reset_btn = QPushButton("全体表示")
+        self.zoom_reset_btn.setObjectName("tool_btn")
+        self.zoom_reset_btn.setToolTip("ズームをリセットして全体表示に戻す (0キー / ダブルクリック)")
+        self.zoom_reset_btn.clicked.connect(self.reset_zoom)
+        for b in (self.lbl_btn, self.ma_btn, self.ref_btn, self.zoom_reset_btn):
             bot_hbox.addWidget(b)
 
+        # Keep focus off push buttons so Space / Arrow shortcuts always drive replay smoothly
+        for btn in self.findChildren(QPushButton):
+            btn.setFocusPolicy(Qt.NoFocus)
+        for cb in self.findChildren(QComboBox):
+            cb.setFocusPolicy(Qt.ClickFocus)
+
         main_vbox.addWidget(self.botbar)
+
+    def _setup_shortcuts(self):
+        shortcuts = [
+            (Qt.Key_Right, lambda: self.replay_step(1)),
+            (Qt.Key_D, lambda: self.replay_step(1)),
+            (Qt.Key_Left, lambda: self.replay_step(-1)),
+            (Qt.Key_A, lambda: self.replay_step(-1)),
+            (Qt.Key_Space, self.toggle_replay),
+            (Qt.Key_Home, self.replay_start),
+            (Qt.Key_End, self.replay_end),
+            (Qt.Key_Plus, lambda: self.zoom_by(0.8)),
+            (Qt.Key_Equal, lambda: self.zoom_by(0.8)),
+            (Qt.Key_Minus, lambda: self.zoom_by(1.25)),
+            (Qt.Key_0, self.reset_zoom),
+        ]
+        self._shortcuts = []
+        for key, fn in shortcuts:
+            sc = QShortcut(QKeySequence(key), self)
+            sc.setContext(Qt.WindowShortcut)
+            sc.activated.connect(fn)
+            self._shortcuts.append(sc)
 
     def _mk_cap(self, text: str) -> QLabel:
         lbl = QLabel(text)
@@ -916,8 +1100,9 @@ class CharteyWindow(QMainWindow):
     # ── Folder Scan & Load ───────────────────────────────────────
 
     def choose_folder(self):
-        d = QFileDialog.getExistingDirectory(self, "CSVフォルダを選択", self.folder)
-        if d:
+        dlg = FolderPickerDialog(self.folder, theme_name=self.theme_name, parent=self)
+        if dlg.exec() == QDialog.Accepted and dlg.selected_path:
+            d = dlg.selected_path
             self.folder = d
             self.cfg["folder"] = d
             save_config(self.cfg)
@@ -1067,6 +1252,9 @@ class CharteyWindow(QMainWindow):
     def set_session(self, key: str):
         self.session = key
         self.replay_idx = None
+        self.view_bars = None
+        self.view_right = None
+        self.auto_follow = True
         for k, b in self.session_btns.items():
             b.setObjectName("seg_active" if k == key else "seg_btn")
             b.style().unpolish(b)
@@ -1117,6 +1305,11 @@ class CharteyWindow(QMainWindow):
         sp = float(self.speed_combo.currentText().replace("x", ""))
         self.timer.setInterval(max(60, int(450 / sp)))
 
+    def _ensure_replay_zoom(self):
+        """Use a fixed 60-bar viewport during replay so candle width stays constant."""
+        if self.view_bars is None:
+            self.view_bars = 60
+
     def toggle_replay(self):
         n = self._base_len()
         if n == 0:
@@ -1127,9 +1320,12 @@ class CharteyWindow(QMainWindow):
         else:
             if self.replay_idx is None or self.replay_idx >= n:
                 self.replay_idx = 1
+            self._ensure_replay_zoom()
+            self.auto_follow = True
             self._update_timer_interval()
             self.timer.start()
             self.play_btn.setText("⏸ 停止")
+            self.refresh_view()
 
     def _on_replay_tick(self):
         n = self._base_len()
@@ -1145,12 +1341,17 @@ class CharteyWindow(QMainWindow):
         self.play_btn.setText("▶ リプレイ")
         if self._base_len() > 0:
             self.replay_idx = 1
+            self._ensure_replay_zoom()
+            self.auto_follow = True
+            self.view_right = None
             self.refresh_view()
 
     def replay_end(self):
         self.timer.stop()
         self.play_btn.setText("▶ リプレイ")
         self.replay_idx = None
+        self.auto_follow = True
+        self.view_right = None
         self.refresh_view()
 
     def replay_step(self, delta: int):
@@ -1159,9 +1360,127 @@ class CharteyWindow(QMainWindow):
             return
         self.timer.stop()
         self.play_btn.setText("▶ リプレイ")
-        cur = n if self.replay_idx is None else self.replay_idx
+        if self.replay_idx is None:
+            cur = n
+            if delta < 0:
+                self._ensure_replay_zoom()
+        else:
+            cur = self.replay_idx
+            self._ensure_replay_zoom()
         self.replay_idx = max(1, min(cur + delta, n))
         self.refresh_view()
+
+    def reset_zoom(self):
+        self.view_bars = None
+        self.view_right = None
+        self.auto_follow = True
+        if len(self._current_df) > 0:
+            self._draw_chart(self._current_df, self._current_trades)
+
+    def zoom_by(self, factor: float, anchor_x: Optional[float] = None):
+        n = len(self._current_df)
+        if n == 0:
+            return
+        x_lo, x_hi = self._last_xlim
+        cur_span = max(x_hi - x_lo, 10.0)
+        max_span = max(n + 6, 30)
+        new_span = int(round(max(18.0, min(cur_span * factor, float(max_span)))))
+        if new_span >= max_span - 1 and factor > 1.0:
+            self.reset_zoom()
+            return
+
+        self.view_bars = new_span
+        if anchor_x is not None and x_lo <= anchor_x <= x_hi:
+            frac = (anchor_x - x_lo) / cur_span
+            new_lo = anchor_x - frac * new_span
+            new_hi = new_lo + new_span
+            if new_hi >= n + 1.5:
+                self.auto_follow = True
+                self.view_right = None
+            else:
+                self.auto_follow = False
+                self.view_right = max(float(new_span - 2), min(new_hi, float(n + 3)))
+        else:
+            if self.auto_follow:
+                self.view_right = None
+            elif self.view_right is not None:
+                self.view_right = max(float(new_span - 2), min(self.view_right, float(n + 3)))
+        self._draw_chart(self._current_df, self._current_trades)
+
+    def _on_canvas_scroll(self, event):
+        if event.inaxes is None or len(self._current_df) == 0:
+            return
+        step = getattr(event, "step", 0)
+        if step == 0:
+            step = 1 if event.button == "up" else -1
+        factor = 0.8 if step > 0 else 1.25
+        self.zoom_by(factor, anchor_x=event.xdata)
+
+    def _on_canvas_press(self, event):
+        if event.inaxes is None or len(self._current_df) == 0:
+            return
+        if event.dblclick:
+            self.reset_zoom()
+            return
+        if event.button == 1 and event.xdata is not None:
+            self._pan_active = True
+            self._pan_start_x = float(event.xdata)
+            self._pan_start_right = float(self._last_xlim[1])
+
+    def _on_canvas_release(self, _event):
+        self._pan_active = False
+
+    def _on_canvas_motion(self, event):
+        if len(self._current_df) == 0:
+            return
+        if self._pan_active and event.xdata is not None and self.view_bars is not None:
+            dx = float(event.xdata) - self._pan_start_x
+            n = len(self._current_df)
+            span = float(self.view_bars)
+            new_right = self._pan_start_right - dx
+            min_right = span - 2.0
+            max_right = float(max(n + 3, int(span - 2)))
+            new_right = max(min_right, min(new_right, max_right))
+            if new_right >= n + 1.5:
+                self.auto_follow = True
+                self.view_right = None
+            else:
+                self.auto_follow = False
+                self.view_right = new_right
+            self._draw_chart(self._current_df, self._current_trades)
+            return
+
+        # Hover tooltip on trade markers
+        if self._ax1 is None or self._hover_annot is None or not self._hover_points:
+            return
+        if event.inaxes != self._ax1 or event.xdata is None or event.ydata is None:
+            if self._hover_annot.get_visible():
+                self._hover_annot.set_visible(False)
+                self.canvas.draw_idle()
+            return
+
+        x_lo, x_hi = self._ax1.get_xlim()
+        y_lo, y_hi = self._ax1.get_ylim()
+        xr = max(x_hi - x_lo, 1.0)
+        yr = max(y_hi - y_lo, 1.0)
+        best = None
+        best_d = 0.045
+        for px, py, tip, col in self._hover_points:
+            d = (((px - event.xdata) / xr) ** 2 + ((py - event.ydata) / yr) ** 2) ** 0.5
+            if d < best_d:
+                best_d = d
+                best = (px, py, tip, col)
+
+        if best is not None:
+            _px, _py, tip, col = best
+            self._hover_annot.set_text(tip)
+            self._hover_annot.get_bbox_patch().set_edgecolor(col)
+            if not self._hover_annot.get_visible():
+                self._hover_annot.set_visible(True)
+            self.canvas.draw_idle()
+        elif self._hover_annot.get_visible():
+            self._hover_annot.set_visible(False)
+            self.canvas.draw_idle()
 
     # ── Rendering ────────────────────────────────────────────────
 
@@ -1254,7 +1573,198 @@ class CharteyWindow(QMainWindow):
 
         self.msg_list_vbox.addStretch(1)
 
+    @staticmethod
+    def _estimate_label_width_bars(text: str, view_span: float, fontsize: float = 7.2) -> float:
+        """Estimate horizontal label box footprint in bar units (accounts for full-width Japanese chars)."""
+        eff_chars = sum(1.75 if ord(ch) > 127 else 1.0 for ch in text)
+        # Approximate ~0.0085 of axes width per ASCII char at 7.2pt on a ~1000px chart
+        return max(view_span * (eff_chars * (fontsize / 7.2) * 0.0092 + 0.022), 2.4)
+
+    def _compute_xlim(self, n: int) -> Tuple[float, float]:
+        if self.view_bars is None:
+            return (-2.5, float(max(n + 2.5, 20.0)))
+        w = float(self.view_bars)
+        if self.auto_follow or self.view_right is None:
+            if n <= w - 3.0:
+                return (-2.0, w - 2.0)
+            return (float(n) - w + 3.0, float(n) + 3.0)
+        x_hi = max(w - 2.0, min(self.view_right, float(max(n + 3, int(w - 2)))))
+        return (x_hi - w, x_hi)
+
+    def _place_trade_labels(
+        self,
+        ax1,
+        df: pd.DataFrame,
+        tr_v: List[TradeItem],
+        tmap: Dict[str, int],
+        x_lo: float,
+        x_hi: float,
+        vis_lo: float,
+        vis_hi: float,
+        vis_yrange: float,
+        t: dict,
+    ) -> Tuple[float, float]:
+        """Place trade markers and strictly non-overlapping, candle-free labels with leader lines."""
+        highs = df["high"].values
+        lows = df["low"].values
+        n = len(df)
+        view_span = max(x_hi - x_lo, 10.0)
+        h_box = vis_yrange * 0.068
+        pad_y = vis_yrange * 0.032
+        lane_step = h_box * 1.20
+
+        # Collect marker visuals & label jobs (sorted left-to-right for deterministic packing)
+        label_jobs = []
+        self._hover_points = []
+
+        for tr in tr_v:
+            ei = tmap.get(tr.entry_time)
+            if tr.is_paired:
+                xi = tmap.get(tr.exit_time)
+                col = t["win_fg"] if tr.pnl > 0 else (t["loss_fg"] if tr.pnl < 0 else t["muted"])
+                pnl_s = f"{tr.pnl:+,.0f}円" if tr.pnl != 0 else "±0円"
+                tip = (
+                    f"{tr.no} [{tr.category}] {tr.entry_side}{tr.qty}株  "
+                    f"IN {tr.entry_time} @{tr.entry_price:,.1f} -> OUT {tr.exit_time} @{tr.exit_price:,.1f}  "
+                    f"損益: {pnl_s}"
+                )
+                if ei is not None and xi is not None:
+                    ax1.plot([ei, xi], [tr.entry_price, tr.exit_price],
+                             color=col, linewidth=1.5, alpha=0.9, zorder=5)
+                    ax1.scatter([ei], [tr.entry_price], marker="^", s=42,
+                                facecolor=t["accent"], edgecolor=t["text"], linewidth=0.6, zorder=6)
+                    ax1.scatter([xi], [tr.exit_price], marker="v", s=42,
+                                facecolor=col, edgecolor=t["text"], linewidth=0.6, zorder=6)
+                    self._hover_points.append((float(ei), float(tr.entry_price), tip, col))
+                    self._hover_points.append((float(xi), float(tr.exit_price), tip, col))
+                    if x_lo - 1.0 <= xi <= x_hi + 1.0:
+                        short_pnl = f"{tr.pnl:+,.0f}" if tr.pnl != 0 else "0"
+                        lbl_txt = f"{tr.no} {short_pnl}" if self.show_detail_labels else tr.no
+                        label_jobs.append((float(xi), float(tr.exit_price), lbl_txt, col))
+                elif ei is not None:
+                    # Replay is between entry and exit: show live open position marker
+                    ax1.scatter([ei], [tr.entry_price], marker="^", s=44,
+                                facecolor=t["accent"], edgecolor=t["text"], linewidth=0.7, zorder=6)
+                    open_tip = f"{tr.no} [{tr.category}] {tr.entry_side}{tr.qty}株  IN {tr.entry_time} @{tr.entry_price:,.1f} (保有中)"
+                    self._hover_points.append((float(ei), float(tr.entry_price), open_tip, t["accent"]))
+                    if x_lo - 1.0 <= ei <= x_hi + 1.0:
+                        lbl_txt = f"{tr.no} IN" if self.show_detail_labels else tr.no
+                        label_jobs.append((float(ei), float(tr.entry_price), lbl_txt, t["accent"]))
+            else:
+                if ei is not None:
+                    col = t["warn_fg"]
+                    ax1.scatter([ei], [tr.entry_price], marker="D", s=42,
+                                facecolor=col, edgecolor=t["text"], linewidth=0.6, zorder=6)
+                    tip = f"{tr.no} [{tr.category}] {tr.entry_side}{tr.qty}株  {tr.entry_time} @{tr.entry_price:,.1f} (未決済/単独)"
+                    self._hover_points.append((float(ei), float(tr.entry_price), tip, col))
+                    if x_lo - 1.0 <= ei <= x_hi + 1.0:
+                        lbl_txt = f"{tr.no} {tr.entry_side}" if self.show_detail_labels else tr.no
+                        label_jobs.append((float(ei), float(tr.entry_price), lbl_txt, col))
+
+        label_jobs.sort(key=lambda item: (item[0], item[1]))
+
+        placed_boxes: List[Tuple[float, float, float, float]] = []  # (x0, x1, y0, y1)
+        min_y_used = vis_lo
+        max_y_used = vis_hi
+        mid_y = 0.5 * (vis_lo + vis_hi)
+
+        def overlaps_any(x0: float, x1: float, y0: float, y1: float) -> bool:
+            gap_x = view_span * 0.008
+            gap_y = vis_yrange * 0.012
+            for px0, px1, py0, py1 in placed_boxes:
+                if (x0 - gap_x) < px1 and (x1 + gap_x) > px0 and (y0 - gap_y) < py1 and (y1 + gap_y) > py0:
+                    return True
+            return False
+
+        def candle_bounds(x0: float, x1: float) -> Tuple[float, float]:
+            i0 = max(0, int(np.floor(x0 - 0.6)))
+            i1 = min(n, int(np.ceil(x1 + 0.6)) + 1)
+            if i0 >= i1:
+                return vis_lo, vis_hi
+            return float(np.min(lows[i0:i1])), float(np.max(highs[i0:i1]))
+
+        for ax_x, ax_y, lbl_txt, col in label_jobs:
+            w_box = self._estimate_label_width_bars(lbl_txt, view_span, fontsize=7.2)
+            # Prefer side where anchor sits closer to the local candle envelope (shorter leader line)
+            pref_side = 1 if ax_y >= mid_y else -1
+            sides = [pref_side, -pref_side]
+            x_offsets = [0.0, 0.35 * w_box, -0.35 * w_box, 0.70 * w_box, -0.70 * w_box]
+
+            chosen = None
+            for lane in range(0, 12):
+                for side in sides:
+                    for dx in x_offsets:
+                        cx = ax_x + dx
+                        # Keep label within visible horizontal window
+                        cx = max(x_lo + w_box * 0.52, min(cx, x_hi - w_box * 0.52))
+                        x0 = cx - w_box * 0.5
+                        x1 = cx + w_box * 0.5
+                        c_lo, c_hi = candle_bounds(x0, x1)
+                        if side > 0:
+                            y0 = c_hi + pad_y + lane * lane_step
+                            y1 = y0 + h_box
+                        else:
+                            y1 = c_lo - pad_y - lane * lane_step
+                            y0 = y1 - h_box
+                        if not overlaps_any(x0, x1, y0, y1):
+                            chosen = (cx, x0, x1, y0, y1, side)
+                            break
+                    if chosen is not None:
+                        break
+                if chosen is not None:
+                    break
+
+            if chosen is None:
+                # Fallback: stack above max_y_used
+                cx = max(x_lo + w_box * 0.52, min(ax_x, x_hi - w_box * 0.52))
+                x0, x1 = cx - w_box * 0.5, cx + w_box * 0.5
+                y0 = max_y_used + pad_y
+                y1 = y0 + h_box
+                chosen = (cx, x0, x1, y0, y1, 1)
+
+            cx, x0, x1, y0, y1, side = chosen
+            placed_boxes.append((x0, x1, y0, y1))
+            min_y_used = min(min_y_used, y0)
+            max_y_used = max(max_y_used, y1)
+
+            y_anchor = y0 if side > 0 else y1
+            va = "bottom" if side > 0 else "top"
+            ax1.annotate(
+                lbl_txt,
+                xy=(ax_x, ax_y),
+                xytext=(cx, y_anchor),
+                ha="center",
+                va=va,
+                fontsize=7.2,
+                fontweight="bold",
+                color=col,
+                bbox=dict(
+                    boxstyle="round,pad=0.20",
+                    facecolor=t["chart_bg"],
+                    edgecolor=col,
+                    linewidth=0.75,
+                    alpha=0.95,
+                ),
+                arrowprops=dict(
+                    arrowstyle="-",
+                    color=col,
+                    lw=0.75,
+                    alpha=0.65,
+                    shrinkA=2,
+                    shrinkB=3,
+                ),
+                zorder=8,
+            )
+
+        return min_y_used, max_y_used
+
     def _draw_chart(self, df: pd.DataFrame, tr_v: List[TradeItem]):
+        self._current_df = df
+        self._current_trades = tr_v
+        self._ax1 = None
+        self._hover_annot = None
+        self._hover_points = []
+
         t = THEMES[self.theme_name]
         self.fig.clear()
         self.fig.patch.set_facecolor(t["chart_bg"])
@@ -1277,10 +1787,23 @@ class CharteyWindow(QMainWindow):
 
         n = len(df)
         x = np.arange(n)
+        x_lo, x_hi = self._compute_xlim(n)
+        self._last_xlim = (x_lo, x_hi)
+
+        # Compute visible candle slice for dynamic Y-axis fit
+        vis_i0 = max(0, int(np.floor(x_lo)))
+        vis_i1 = min(n, int(np.ceil(x_hi)) + 1)
+        df_vis = df.iloc[vis_i0:vis_i1] if vis_i0 < vis_i1 else df
+        vis_lo = float(df_vis["low"].min())
+        vis_hi = float(df_vis["high"].max())
+        vis_yrange = max(vis_hi - vis_lo, 10.0)
+        min_body = vis_yrange * 0.004
+
         gs = self.fig.add_gridspec(2, 1, height_ratios=[3.2, 1.0], hspace=0.06,
-                                   left=0.06, right=0.985, top=0.92, bottom=0.075)
+                                   left=0.065, right=0.985, top=0.915, bottom=0.075)
         ax1 = self.fig.add_subplot(gs[0])
         ax2 = self.fig.add_subplot(gs[1], sharex=ax1)
+        self._ax1 = ax1
 
         for ax in (ax1, ax2):
             ax.set_facecolor(t["chart_bg"])
@@ -1289,20 +1812,15 @@ class CharteyWindow(QMainWindow):
             for sp in ax.spines.values():
                 sp.set_color(t["border"])
 
-        lo_all = float(df["low"].min())
-        hi_all = float(df["high"].max())
-        yrange = max(hi_all - lo_all, 10.0)
-        min_body = yrange * 0.004
-
         opens = df["open"].values
         highs = df["high"].values
         lows = df["low"].values
         closes = df["close"].values
         vols = df["volume"].values
 
-        for i in range(n):
+        for i in range(vis_i0, vis_i1):
             col = t["up"] if closes[i] >= opens[i] else t["down"]
-            ax1.plot([i, i], [lows[i], highs[i]], color=col, linewidth=0.8, zorder=2)
+            ax1.plot([i, i], [lows[i], highs[i]], color=col, linewidth=0.9, zorder=2)
             body_lo = min(opens[i], closes[i])
             body_h = max(abs(closes[i] - opens[i]), min_body)
             ax1.add_patch(Rectangle((i - 0.34, body_lo), 0.68, body_h,
@@ -1329,64 +1847,38 @@ class CharteyWindow(QMainWindow):
             ax1.axvline(pm_pos - 0.5, color=t["muted"], linestyle=":", linewidth=1.0, alpha=0.7)
             ax2.axvline(pm_pos - 0.5, color=t["muted"], linestyle=":", linewidth=1.0, alpha=0.7)
 
-        # Trade markers plotted at exact execution price inside the 1-min bar
+        # Trade markers & zero-overlap, candle-free labels
         tmap = {ts: idx for idx, ts in enumerate(df["time_str"])}
-        placed = []
-        base_off = yrange * 0.045
-        for idx_t, tr in enumerate(tr_v):
-            ei = tmap.get(tr.entry_time)
-            if tr.is_paired:
-                xi = tmap.get(tr.exit_time)
-                col = t["win_fg"] if tr.pnl > 0 else (t["loss_fg"] if tr.pnl < 0 else t["muted"])
-                if ei is not None and xi is not None:
-                    ax1.plot([ei, xi], [tr.entry_price, tr.exit_price],
-                             color=col, linewidth=1.5, alpha=0.9, zorder=5)
-                    ax1.scatter([ei], [tr.entry_price], marker="^", s=40,
-                                facecolor=t["accent"], edgecolor=t["text"], linewidth=0.6, zorder=6)
-                    ax1.scatter([xi], [tr.exit_price], marker="v", s=40,
-                                facecolor=col, edgecolor=t["text"], linewidth=0.6, zorder=6)
-                    direction = 1 if idx_t % 2 == 0 else -1
-                    y_txt = tr.exit_price + direction * base_off
-                    for px, py in placed:
-                        if abs(xi - px) < max(n * 0.055, 8) and abs(y_txt - py) < yrange * 0.065:
-                            y_txt += direction * yrange * 0.075
-                    placed.append((xi, y_txt))
-                    pnl_s = f"{tr.pnl:+,.0f}" if tr.pnl != 0 else "0"
-                    lbl_txt = f"{tr.no} {pnl_s}" if self.show_detail_labels else tr.no
-                    ax1.annotate(
-                        lbl_txt, xy=(xi, tr.exit_price), xytext=(xi, y_txt),
-                        ha="center", va="bottom" if direction > 0 else "top",
-                        fontsize=7.0, fontweight="bold", color=col,
-                        bbox=dict(boxstyle="round,pad=0.16", facecolor=t["chart_bg"],
-                                  edgecolor=col, linewidth=0.65, alpha=0.92),
-                        arrowprops=dict(arrowstyle="-", color=col, lw=0.6, alpha=0.6),
-                        zorder=7,
-                    )
-            else:
-                if ei is not None:
-                    col = t["warn_fg"]
-                    ax1.scatter([ei], [tr.entry_price], marker="D", s=42,
-                                facecolor=col, edgecolor=t["text"], linewidth=0.6, zorder=6)
-                    lbl_txt = f"{tr.category} {tr.entry_side}" if self.show_detail_labels else tr.no
-                    u_dir = -1
-                    u_y = tr.entry_price + u_dir * base_off
-                    for px, py in placed:
-                        if abs(ei - px) < max(n * 0.06, 8) and abs(u_y - py) < yrange * 0.075:
-                            u_y += u_dir * yrange * 0.08
-                    placed.append((ei, u_y))
-                    ax1.annotate(
-                        lbl_txt, xy=(ei, tr.entry_price),
-                        xytext=(ei, u_y),
-                        ha="center", va="top",
-                        fontsize=7.0, fontweight="bold", color=col,
-                        bbox=dict(boxstyle="round,pad=0.16", facecolor=t["chart_bg"],
-                                  edgecolor=col, linewidth=0.65, alpha=0.92),
-                        arrowprops=dict(arrowstyle="-", color=col, lw=0.6, alpha=0.6),
-                        zorder=7,
-                    )
+        min_y_used, max_y_used = self._place_trade_labels(
+            ax1, df, tr_v, tmap, x_lo, x_hi, vis_lo, vis_hi, vis_yrange, t
+        )
 
-        ax1.set_xlim(-3, max(n + 3, 20))
-        ax1.set_ylim(lo_all - yrange * 0.14, hi_all + yrange * 0.16)
+        # Floating hover tooltip (top-right inside axes, hidden until marker hover)
+        self._hover_annot = ax1.text(
+            0.992, 0.972, "",
+            transform=ax1.transAxes, ha="right", va="top",
+            fontsize=8.2, fontweight="bold", color=t["text"],
+            bbox=dict(boxstyle="round,pad=0.35", facecolor=t["card"],
+                      edgecolor=t["accent"], linewidth=1.0, alpha=0.96),
+            visible=False, zorder=15,
+        )
+
+        # Zoom / follow status badge (top-right above chart)
+        if self.view_bars is not None:
+            mode_txt = f"ズーム: {self.view_bars}本幅  ({'追従' if self.auto_follow else '手動スクロール'})  | ホイール:ズーム / ドラッグ:移動 / ダブルクリック:全体"
+        else:
+            mode_txt = "全体表示  | ホイール:ズーム / 矢印キー:1分送り / Space:再生"
+        ax1.text(
+            1.0, 1.02, mode_txt,
+            transform=ax1.transAxes, ha="right", va="bottom",
+            fontsize=7.8, color=t["muted"],
+        )
+
+        ax1.set_xlim(x_lo, x_hi)
+        y_pad_lo = vis_yrange * 0.08
+        y_pad_hi = vis_yrange * 0.10
+        ax1.set_ylim(min(vis_lo - y_pad_lo, min_y_used - vis_yrange * 0.045),
+                     max(vis_hi + y_pad_hi, max_y_used + vis_yrange * 0.055))
         ax1.set_ylabel("株価 (円)", color=t["muted"], fontsize=8.5)
         ax2.set_ylabel("出来高 (万株)", color=t["muted"], fontsize=8.5)
         ax1.tick_params(axis="x", labelbottom=False)
@@ -1395,37 +1887,46 @@ class CharteyWindow(QMainWindow):
             ax1.legend(handles=handles, loc="lower left", bbox_to_anchor=(0.0, 1.01),
                        ncol=3, frameon=False, fontsize=8.5, labelcolor=t["sub"])
 
-        # X ticks (handles delayed afternoon open like 12:42!)
-        target_ticks = (
-            {"09:00", "09:15", "09:30", "09:45", "10:00", "10:15", "10:30", "10:45", "11:00", "11:15", "11:30"}
-            if self.session == "am"
-            else (
-                {"12:30", "13:00", "13:30", "14:00", "14:30", "15:00", "15:30"}
-                if self.session == "pm"
-                else {"09:00", "09:30", "10:00", "10:30", "11:00", "12:30", "13:00", "13:30", "14:00", "14:30", "15:00", "15:30"}
-            )
-        )
-        if pm_first_time and pm_first_time != "12:30":
-            target_ticks.add(pm_first_time)
+        # Dynamic X ticks adapted to current zoom width
+        view_span = x_hi - x_lo
+        if view_span <= 45:
+            tick_interval = 5
+        elif view_span <= 110:
+            tick_interval = 10
+        elif view_span <= 210:
+            tick_interval = 15
+        else:
+            tick_interval = 30
+
+        min_tick_gap = max(3, int(round(view_span * 0.065)))
         tick_pos, tick_lbl = [], []
         last_lbl = ""
-        for i, ts in enumerate(df["time_str"]):
-            if ts in target_ticks and ts != last_lbl:
-                if self.session == "all" and ts == pm_first_time:
-                    lbl = f"11:30/{ts}"
-                else:
-                    lbl = ts
+        for i in range(vis_i0, vis_i1):
+            ts = df.iloc[i]["time_str"]
+            is_pm_open = (self.session == "all" and ts == pm_first_time)
+            try:
+                mm = int(ts.split(":")[1])
+            except Exception:
+                mm = -1
+            if (mm % tick_interval == 0 or is_pm_open) and ts != last_lbl:
+                lbl = f"11:30/{ts}" if is_pm_open else ts
+                if tick_pos and (i - tick_pos[-1]) < min_tick_gap:
+                    if is_pm_open:
+                        tick_pos[-1] = i
+                        tick_lbl[-1] = lbl
+                        last_lbl = ts
+                    continue
                 tick_pos.append(i)
                 tick_lbl.append(lbl)
                 last_lbl = ts
-        if not tick_pos and n > 0:
-            step = max(1, n // 6)
-            tick_pos = list(range(0, n, step))
+
+        if not tick_pos and vis_i0 < vis_i1:
+            step = max(1, (vis_i1 - vis_i0) // 6)
+            tick_pos = list(range(vis_i0, vis_i1, step))
             tick_lbl = [df.iloc[i]["time_str"] for i in tick_pos]
         ax2.set_xticks(tick_pos)
         ax2.set_xticklabels(tick_lbl, color=t["muted"], fontsize=8.5)
         self.canvas.draw()
-
 
 def main():
     folder = sys.argv[1] if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]) else None
