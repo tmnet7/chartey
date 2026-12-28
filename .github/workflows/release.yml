@@ -33,7 +33,7 @@ jobs:
       - name: Package ZIP with license notices
         shell: pwsh
         run: |
-          Copy-Item LICENSE, LICENSE-NOTICE.txt, LGPL-3.0.txt, README.md dist/Chartey/
+          Copy-Item LICENSE, LICENSE-NOTICE.txt, LGPL-3.0.txt, README.md, DATA-FORMAT.md dist/Chartey/
           $tag = "${{ github.ref_name }}"
           if (-not $tag) { $tag = "dev" }
           Compress-Archive -Path dist/Chartey -DestinationPath "dist/Chartey-$tag.zip"
@@ -63,7 +63,8 @@ jobs:
               "2. Windows SmartScreen の警告が出た場合は「詳細情報」→「実行」を押してください。",
               "3. 松井証券CSVのダウンロード手順などは README をご覧ください。"
             ) -join "`n"
-            gh release create $tag "dist/Chartey-$tag.zip" --title "Chartey $tag" --notes $notes --prerelease
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -eq 0) { gh release upload $tag "dist/Chartey-$tag.zip" --clobber } else { gh release create $tag "dist/Chartey-$tag.zip" --title "Chartey $tag" --notes $notes --prerelease }
           } else {
             $notes = @(
               "## Chartey $tag",
@@ -73,5 +74,6 @@ jobs:
               "2. Windows SmartScreen の警告が出た場合は「詳細情報」→「実行」を押してください。",
               "3. 詳しい使い方は README をご覧ください。"
             ) -join "`n"
-            gh release create $tag "dist/Chartey-$tag.zip" --title "Chartey $tag" --notes $notes
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -eq 0) { gh release upload $tag "dist/Chartey-$tag.zip" --clobber } else { gh release create $tag "dist/Chartey-$tag.zip" --title "Chartey $tag" --notes $notes }
           }
