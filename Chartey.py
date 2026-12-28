@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Chartey — 今日のトレードを振り返ろう（v0.4.2）
+Chartey — 今日のトレードを振り返ろう（v0.4.3）
 松井証券（新お客様サイト 株式チャートCSV / 株式注文照会CSV）特化
 1分足リプレイ＆トレード振り返りツール
 """
@@ -707,6 +707,12 @@ class FolderPickerDialog(QDialog):
                 outline: 0;
             }}
             QTreeView::item {{ padding: 4px 2px; color: {t['text']}; }}
+            QTreeView::item:selected {{
+                background: {t['accent']}; color: #FFFFFF;
+            }}
+            QTreeView::item:selected:!active {{
+                background: {t['accent']}; color: #FFFFFF;
+            }}
             QPushButton {{
                 background: {t['card']}; color: {t['text']};
                 border: 1px solid {t['border']}; border-radius: 6px;
@@ -844,7 +850,7 @@ class CharteyWindow(QMainWindow):
         self.timer.timeout.connect(self._on_replay_tick)
 
         self.icon_path = resolve_icon_path()
-        self.setWindowTitle("Chartey v0.4.2 — 今日のトレードを振り返ろう")
+        self.setWindowTitle("Chartey v0.4.3 — 今日のトレードを振り返ろう")
         if self.icon_path:
             self.setWindowIcon(QIcon(self.icon_path))
         self.resize(1460, 880)
@@ -1211,6 +1217,9 @@ class CharteyWindow(QMainWindow):
                 outline: 0;
             }}
             QAbstractItemView::item {{ padding: 5px 8px; color: {t['text']}; }}
+            QAbstractItemView::item:selected {{
+                background: {t['accent']}; color: #FFFFFF;
+            }}
         """
         for cb in self.findChildren(QComboBox):
             cb.view().setStyleSheet(popup_qss)
@@ -2204,6 +2213,9 @@ def main():
         except Exception:
             pass
     app = QApplication(sys.argv)
+    # Fusion style: the Windows native style ignores parts of the dark-theme
+    # stylesheet (dropdown text, selection highlight), Fusion honors them.
+    app.setStyle("Fusion")
     app.setApplicationName("Chartey")
     _icon = resolve_icon_path()
     if _icon:
