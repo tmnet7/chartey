@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Chartey — 今日のトレードを振り返ろう（v0.3.2）
+Chartey — 今日のトレードを振り返ろう（v0.3.3）
 松井証券（新お客様サイト 株式チャートCSV / 株式注文照会CSV）特化
 1分足リプレイ＆トレード振り返りツール
 """
@@ -745,6 +745,7 @@ class CharteyWindow(QMainWindow):
         self.show_detail_labels = True
         self.show_ma_vwap = True
         self.show_ref_line = False
+        self.show_daily_candle = True
 
         # Replay & Viewport (Zoom/Pan/Hover) state
         self.replay_idx: Optional[int] = None
@@ -757,6 +758,9 @@ class CharteyWindow(QMainWindow):
         self._current_df: pd.DataFrame = pd.DataFrame()
         self._current_trades: List[TradeItem] = []
         self._ax1 = None
+        self._ax2 = None
+        self._axd = None
+        self._daily_ohlc = None
         self._hover_points: List[Tuple[float, float, str, str]] = []
         self._hover_annot = None
         self._last_xlim: Tuple[float, float] = (-2.0, 60.0)
@@ -765,7 +769,7 @@ class CharteyWindow(QMainWindow):
         self.timer.timeout.connect(self._on_replay_tick)
 
         self.icon_path = resolve_icon_path()
-        self.setWindowTitle("Chartey v0.3.2 — 今日のトレードを振り返ろう")
+        self.setWindowTitle("Chartey v0.3.3 — 今日のトレードを振り返ろう")
         if self.icon_path:
             self.setWindowIcon(QIcon(self.icon_path))
         self.resize(1460, 880)
@@ -1002,6 +1006,10 @@ class CharteyWindow(QMainWindow):
 
         bot_hbox.addStretch(1)
 
+        self.daily_btn = QPushButton("日足")
+        self.daily_btn.setObjectName("chip_active")
+        self.daily_btn.setToolTip("左端の形成中日足ローソクの表示切替")
+        self.daily_btn.clicked.connect(self.toggle_daily_candle)
         self.lbl_btn = QPushButton("詳細ラベル")
         self.lbl_btn.setObjectName("chip_active")
         self.lbl_btn.clicked.connect(self.toggle_detail_labels)
@@ -1015,7 +1023,7 @@ class CharteyWindow(QMainWindow):
         self.zoom_reset_btn.setObjectName("tool_btn")
         self.zoom_reset_btn.setToolTip("ズームをリセットして全体表示に戻す (0キー / ダブルクリック)")
         self.zoom_reset_btn.clicked.connect(self.reset_zoom)
-        for b in (self.lbl_btn, self.ma_btn, self.ref_btn, self.zoom_reset_btn):
+        for b in (self.daily_btn, self.lbl_btn, self.ma_btn, self.ref_btn, self.zoom_reset_btn):
             bot_hbox.addWidget(b)
 
         # Keep focus off push buttons so Space / Arrow shortcuts always drive replay smoothly
@@ -1300,6 +1308,13 @@ class CharteyWindow(QMainWindow):
         self.ma_btn.style().polish(self.ma_btn)
         self.refresh_view()
 
+    def toggle_daily_candle(self):
+        self.show_daily_candle = not self.show_daily_candle
+        self.daily_btn.setObjectName("chip_active" if self.show_daily_candle else "tool_btn")
+        self.daily_btn.style().unpolish(self.daily_btn)
+        self.daily_btn.style().polish(self.daily_btn)
+        self.refresh_view()
+
     def toggle_ref_line(self):
         self.show_ref_line = not self.show_ref_line
         self.ref_btn.setObjectName("chip_active" if self.show_ref_line else "tool_btn")
@@ -1425,7 +1440,7 @@ class CharteyWindow(QMainWindow):
         self._draw_chart(self._current_df, self._current_trades)
 
     def _on_canvas_scroll(self, event):
-        if event.inaxes is None or len(self._current_df) == 0:
+        if event.inaxes not in (self._ax1, self._ax2) or len(self._current_df) == 0:
             return
         step = getattr(event, "step", 0)
         if step == 0:
@@ -1434,7 +1449,7 @@ class CharteyWindow(QMainWindow):
         self.zoom_by(factor, anchor_x=event.xdata)
 
     def _on_canvas_press(self, event):
-        if event.inaxes is None or len(self._current_df) == 0:
+        if event.inaxes not in (self._ax1, self._ax2) or len(self._current_df) == 0:
             return
         if event.dblclick:
             self.reset_zoom()
@@ -1790,6 +1805,9 @@ class CharteyWindow(QMainWindow):
         self._current_df = df
         self._current_trades = tr_v
         self._ax1 = None
+        self._ax2 = None
+        self._axd = None
+        self._daily_ohlc = None
         self._hover_annot = None
         self._hover_points = []
 
@@ -1827,11 +1845,25 @@ class CharteyWindow(QMainWindow):
         vis_yrange = max(vis_hi - vis_lo, 10.0)
         min_body = vis_yrange * 0.004
 
-        gs = self.fig.add_gridspec(2, 1, height_ratios=[3.2, 1.0], hspace=0.14,
-                                   left=0.072, right=0.985, top=0.915, bottom=0.075)
-        ax1 = self.fig.add_subplot(gs[0])
-        ax2 = self.fig.add_subplot(gs[1], sharex=ax1)
+        axd = None
+        if self.show_daily_candle:
+            # Narrow strip at the far left for the forming daily candle,
+            # sharing the price scale with the 1-minute chart.
+            gs = self.fig.add_gridspec(2, 2, height_ratios=[3.2, 1.0],
+                                       width_ratios=[0.034, 1.0],
+                                       hspace=0.14, wspace=0.012,
+                                       left=0.072, right=0.985, top=0.915, bottom=0.075)
+            ax1 = self.fig.add_subplot(gs[0, 1])
+            ax2 = self.fig.add_subplot(gs[1, 1], sharex=ax1)
+            axd = self.fig.add_subplot(gs[0, 0], sharey=ax1)
+        else:
+            gs = self.fig.add_gridspec(2, 1, height_ratios=[3.2, 1.0], hspace=0.14,
+                                       left=0.072, right=0.985, top=0.915, bottom=0.075)
+            ax1 = self.fig.add_subplot(gs[0])
+            ax2 = self.fig.add_subplot(gs[1], sharex=ax1)
         self._ax1 = ax1
+        self._ax2 = ax2
+        self._axd = axd
 
         for ax in (ax1, ax2):
             ax.set_facecolor(t["chart_bg"])
@@ -1907,9 +1939,46 @@ class CharteyWindow(QMainWindow):
         y_pad_hi = vis_yrange * 0.10
         ax1.set_ylim(min(vis_lo - y_pad_lo, min_y_used - vis_yrange * 0.045),
                      max(vis_hi + y_pad_hi, max_y_used + vis_yrange * 0.055))
-        # Horizontal Y-axis unit labels (Japanese stock-chart style, avoids cramped vertical text)
-        ax1.text(-0.008, 1.018, "株価(円)", transform=ax1.transAxes,
-                 ha="right", va="bottom", color=t["muted"], fontsize=8.5, fontweight="bold")
+        # Forming daily candle at the far left: built from the day's 1-minute
+        # bars up to the last displayed minute, so replay shows the daily
+        # candle exactly as it stood at that moment (no look-ahead).
+        if axd is not None:
+            cur_time = df.iloc[-1]["time_str"]
+            day = self.df_all[self.df_all["time_str"] <= cur_time] if len(self.df_all) else df
+            if len(day) == 0:
+                day = df
+            d_open = float(day.iloc[0]["open"])
+            d_high = float(day["high"].max())
+            d_low = float(day["low"].min())
+            d_close = float(day.iloc[-1]["close"])
+            self._daily_ohlc = (d_open, d_high, d_low, d_close)
+            d_col = t["up"] if d_close >= d_open else t["down"]
+            axd.set_facecolor(t["chart_bg"])
+            axd.grid(True, axis="y", color=t["grid"], linewidth=0.8)
+            axd.set_xlim(0.0, 1.0)
+            axd.set_xticks([])
+            axd.tick_params(colors=t["muted"], labelsize=8.5)
+            for sp in axd.spines.values():
+                sp.set_color(t["border"])
+            axd.plot([0.5, 0.5], [d_low, d_high], color=d_col, linewidth=1.6, zorder=2)
+            d_body_lo = min(d_open, d_close)
+            d_body_h = max(abs(d_close - d_open), min_body)
+            axd.add_patch(Rectangle((0.22, d_body_lo), 0.56, d_body_h,
+                                    facecolor=d_col, edgecolor=d_col,
+                                    linewidth=0.6, zorder=3))
+            # Current-price tick reaching toward the 1-minute chart
+            axd.plot([0.78, 1.0], [d_close, d_close], color=d_col,
+                     linewidth=1.4, alpha=0.85, zorder=3)
+            axd.text(0.5, 1.018, "日足(円)", transform=axd.transAxes,
+                     ha="center", va="bottom", color=t["muted"],
+                     fontsize=8.5, fontweight="bold")
+            # Price scale lives on the daily strip; keep the main chart clean
+            ax1.tick_params(axis="y", labelleft=False)
+        else:
+            # Horizontal Y-axis unit label (Japanese stock-chart style,
+            # avoids cramped vertical text)
+            ax1.text(-0.008, 1.018, "株価(円)", transform=ax1.transAxes,
+                     ha="right", va="bottom", color=t["muted"], fontsize=8.5, fontweight="bold")
         ax2.text(-0.008, 1.04, "出来高(万株)", transform=ax2.transAxes,
                  ha="right", va="bottom", color=t["muted"], fontsize=8.0, fontweight="bold")
         ax1.tick_params(axis="x", labelbottom=False)
