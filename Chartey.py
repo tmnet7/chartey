@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Chartey — 今日のトレードを振り返ろう（v0.3.3）
+Chartey — 今日のトレードを振り返ろう（v0.4.0）
 松井証券（新お客様サイト 株式チャートCSV / 株式注文照会CSV）特化
 1分足リプレイ＆トレード振り返りツール
 """
@@ -288,6 +288,57 @@ class TradeItem:
 
 
 @dataclass
+class LotClose:
+    exit_time: str
+    exit_side: str
+    exit_price: float
+    qty: int
+    pnl: float
+
+
+@dataclass
+class LotItem:
+    """One entry lot (建玉) with its (possibly partial) closes, for the trade log."""
+    no: str
+    entry_time: str
+    entry_side: str
+    entry_price: float
+    qty: int
+    category: str
+    closes: List[LotClose] = field(default_factory=list)
+
+    def closed_qty(self, cur_time: str = "99:99") -> int:
+        return sum(c.qty for c in self.closes if c.exit_time <= cur_time)
+
+    def realized_pnl(self, cur_time: str = "99:99") -> float:
+        return sum(c.pnl for c in self.closes if c.exit_time <= cur_time)
+
+    def remaining_qty(self, cur_time: str = "99:99") -> int:
+        return self.qty - self.closed_qty(cur_time)
+
+    def unrealized_pnl(self, cur_time: str, cur_close: float) -> float:
+        rem = self.remaining_qty(cur_time)
+        if rem <= 0:
+            return 0.0
+        diff = (cur_close - self.entry_price) if self.entry_side == "買" else (self.entry_price - cur_close)
+        return diff * rem
+
+
+# Repayment (返済) matching rules, mirroring Matsui Securities' setting.
+REPAY_RULES = [
+    ("fifo", "建日の古い順"),
+    ("lifo", "建日の新しい順"),
+    ("price_low", "買建：建単価が低い順、売建：建単価が高い順"),
+    ("price_high", "買建：建単価が高い順、売建：建単価が低い順"),
+]
+REPAY_RULE_KEYS = [k for k, _ in REPAY_RULES]
+REPAY_DISCLAIMER = (
+    "返済の対応付けは、選択した返済ルールによる推定です。"
+    "ポジションが複雑に入り組んでいる場合は、実際の返済対象や感覚と合わないことがあります。"
+)
+
+
+@dataclass
 class FileEntry:
     path: str
     kind: str          # "stockchart" | "stockorder"
@@ -490,11 +541,20 @@ def _credit_bucket(cat: str) -> str:
     return cat.replace("新規", "").replace("返済", "").strip("()（） ")
 
 
-def pair_executions(execs: List[Execution]) -> List[TradeItem]:
-    """Pair 新規 <-> 返済 via FIFO separated by credit category; keep unpaired as one-sided items."""
-    open_buy: Dict[str, deque] = {}   # bucket -> deque([[Execution, remaining_qty]])
-    open_sell: Dict[str, deque] = {}
+def pair_executions(execs: List[Execution], rule: str = "lifo") -> Tuple[List[TradeItem], List[LotItem]]:
+    """Pair 新規 <-> 返済 separated by credit category, using the repayment rule.
+
+    Returns (chart pieces, entry lots). Pieces split lots by matched quantity
+    for chart lines; lots keep one row per 建玉 with partial closes for the log.
+    The CSV does not say which lot a repayment closed, so matching is an
+    estimate based on the selected rule (see REPAY_DISCLAIMER).
+    """
+    if rule not in REPAY_RULE_KEYS:
+        rule = "lifo"
+    open_buy: Dict[str, list] = {}   # bucket -> [{ex, rem, seq, lot}]
+    open_sell: Dict[str, list] = {}
     items: List[TradeItem] = []
+    lots: List[LotItem] = []
 
     def is_open(cat: str) -> bool:
         return "新規" in cat
@@ -502,85 +562,96 @@ def pair_executions(execs: List[Execution]) -> List[TradeItem]:
     def is_close(cat: str) -> bool:
         return "返済" in cat
 
-    seq = 1
+    def pick(pool: list, entry_side: str) -> int:
+        """Index of the lot to repay next, per the selected rule."""
+        if rule == "fifo":
+            return min(range(len(pool)), key=lambda i: pool[i]["seq"])
+        if rule == "lifo":
+            return max(range(len(pool)), key=lambda i: pool[i]["seq"])
+        # price rules: 買建 low-first / 売建 high-first, or the reverse
+        low_first = (rule == "price_low") == (entry_side == "買")
+        if low_first:
+            return min(range(len(pool)), key=lambda i: (pool[i]["ex"].price, pool[i]["seq"]))
+        return max(range(len(pool)), key=lambda i: (pool[i]["ex"].price, -pool[i]["seq"]))
+
+    seq = 0
     for ex in execs:
+        seq += 1
         bkt = _credit_bucket(ex.category)
         if is_open(ex.category):
+            lot = LotItem(no="", entry_time=ex.time, entry_side=ex.side,
+                          entry_price=ex.price, qty=ex.qty, category=ex.category)
+            lots.append(lot)
             target = open_buy if ex.side == "買" else open_sell
-            target.setdefault(bkt, deque()).append([ex, ex.qty])
+            target.setdefault(bkt, []).append({"ex": ex, "rem": ex.qty, "seq": seq, "lot": lot})
         elif is_close(ex.category):
             rem = ex.qty
             target_map = open_sell if ex.side == "買" else open_buy
-            pool = target_map.get(bkt)
+            entry_side = "売" if ex.side == "買" else "買"
+            pool = target_map.get(bkt) or []
             while rem > 0 and pool:
-                entry_ex, e_rem = pool[0]
-                matched = min(rem, e_rem)
+                i = pick(pool, entry_side)
+                entry = pool[i]
+                entry_ex = entry["ex"]
+                matched = min(rem, entry["rem"])
                 if entry_ex.side == "買":
                     diff = ex.price - entry_ex.price
                 else:
                     diff = entry_ex.price - ex.price
+                pnl = diff * matched
                 items.append(TradeItem(
-                    no=f"#{seq}",
-                    is_paired=True,
-                    entry_time=entry_ex.time,
-                    entry_side=entry_ex.side,
-                    entry_price=entry_ex.price,
-                    qty=matched,
+                    no="", is_paired=True,
+                    entry_time=entry_ex.time, entry_side=entry_ex.side,
+                    entry_price=entry_ex.price, qty=matched,
                     category=entry_ex.category,
-                    exit_time=ex.time,
-                    exit_side=ex.side,
-                    exit_price=ex.price,
-                    diff=diff,
-                    pnl=diff * matched,
+                    exit_time=ex.time, exit_side=ex.side, exit_price=ex.price,
+                    diff=diff, pnl=pnl,
                 ))
-                seq += 1
+                entry["lot"].closes.append(LotClose(
+                    exit_time=ex.time, exit_side=ex.side,
+                    exit_price=ex.price, qty=matched, pnl=pnl))
                 rem -= matched
-                pool[0][1] -= matched
-                if pool[0][1] == 0:
-                    pool.popleft()
+                entry["rem"] -= matched
+                if entry["rem"] == 0:
+                    pool.pop(i)
             if rem > 0:
                 items.append(TradeItem(
-                    no="・",
-                    is_paired=False,
-                    entry_time=ex.time,
-                    entry_side=ex.side,
-                    entry_price=ex.price,
-                    qty=rem,
-                    category=ex.category,
+                    no="・", is_paired=False,
+                    entry_time=ex.time, entry_side=ex.side,
+                    entry_price=ex.price, qty=rem, category=ex.category,
                 ))
         else:
             # 現物など（片側表示）
             items.append(TradeItem(
-                no="現",
-                is_paired=False,
-                entry_time=ex.time,
-                entry_side=ex.side,
-                entry_price=ex.price,
-                qty=ex.qty,
-                category=ex.category,
+                no="現", is_paired=False,
+                entry_time=ex.time, entry_side=ex.side,
+                entry_price=ex.price, qty=ex.qty, category=ex.category,
             ))
 
-    # Any remaining open positions stay as unpaired cards
+    # Remaining open lots stay as one-sided chart markers
     for target_map in (open_buy, open_sell):
         for pool in target_map.values():
-            for entry_ex, e_rem in pool:
+            for entry in pool:
+                entry_ex = entry["ex"]
                 items.append(TradeItem(
-                    no="建",
-                    is_paired=False,
-                    entry_time=entry_ex.time,
-                    entry_side=entry_ex.side,
-                    entry_price=entry_ex.price,
-                    qty=e_rem,
+                    no="建", is_paired=False,
+                    entry_time=entry_ex.time, entry_side=entry_ex.side,
+                    entry_price=entry_ex.price, qty=entry["rem"],
                     category=entry_ex.category,
                 ))
 
     items.sort(key=lambda t: (t.entry_time, t.exit_time or "99:99", 0 if t.is_paired else 1))
+    lots.sort(key=lambda lot: lot.entry_time)
+    for n, lot in enumerate(lots, 1):
+        lot.no = f"#{n}"
+    # Chart piece numbers follow their lot number where possible
+    lot_no_by_entry = {(lot.entry_time, lot.entry_price, lot.entry_side): lot.no for lot in lots}
     seq_no = 1
     for it in items:
         if it.is_paired:
-            it.no = f"#{seq_no}"
+            it.no = lot_no_by_entry.get((it.entry_time, it.entry_price, it.entry_side), f"#{seq_no}")
             seq_no += 1
-    return items
+    return items, lots
 
 
 def generate_auto_comments(df_view: pd.DataFrame, session: str) -> List[Tuple[str, str]]:
@@ -739,6 +810,10 @@ class CharteyWindow(QMainWindow):
         self.df_all = pd.DataFrame()
         self.execs_all: List[Execution] = []
         self.trades_all: List[TradeItem] = []
+        self.lots_all: List[LotItem] = []
+        self.repay_rule = self.cfg.get("repay_rule", "lifo")
+        if self.repay_rule not in REPAY_RULE_KEYS:
+            self.repay_rule = "lifo"
 
         self.session = "all"
         self.show_auto = True
@@ -769,7 +844,7 @@ class CharteyWindow(QMainWindow):
         self.timer.timeout.connect(self._on_replay_tick)
 
         self.icon_path = resolve_icon_path()
-        self.setWindowTitle("Chartey v0.3.3 — 今日のトレードを振り返ろう")
+        self.setWindowTitle("Chartey v0.4.0 — 今日のトレードを振り返ろう")
         if self.icon_path:
             self.setWindowIcon(QIcon(self.icon_path))
         self.resize(1460, 880)
@@ -1006,6 +1081,20 @@ class CharteyWindow(QMainWindow):
 
         bot_hbox.addStretch(1)
 
+        repay_cap = QLabel("返済ルール")
+        repay_cap.setObjectName("field_cap")
+        bot_hbox.addWidget(repay_cap)
+        self.repay_combo = QComboBox()
+        self.repay_combo.setObjectName("combo")
+        for key, label in REPAY_RULES:
+            self.repay_combo.addItem(label, key)
+        self.repay_combo.setCurrentIndex(REPAY_RULE_KEYS.index(self.repay_rule))
+        self.repay_combo.setFixedWidth(150)
+        self.repay_combo.setToolTip(
+            "松井証券の信用返済ルールに合わせた対応付けの切替。\n" + REPAY_DISCLAIMER)
+        self.repay_combo.currentIndexChanged.connect(self._on_repay_rule_changed)
+        bot_hbox.addWidget(self.repay_combo)
+
         self.daily_btn = QPushButton("日足")
         self.daily_btn.setObjectName("chip_active")
         self.daily_btn.setToolTip("左端の形成中日足ローソクの表示切替")
@@ -1187,7 +1276,7 @@ class CharteyWindow(QMainWindow):
         self.current_date = date_str
         self.df_all, n_cfiles = load_chart_data(self.entries, code, date_str)
         self.execs_all, n_ofiles = load_executions(self.entries, code, date_str)
-        self.trades_all = pair_executions(self.execs_all)
+        self.trades_all, self.lots_all = pair_executions(self.execs_all, self.repay_rule)
 
         nm = self.ticker_names.get(code, "")
         paired_n = sum(1 for t in self.trades_all if t.is_paired)
@@ -1204,46 +1293,59 @@ class CharteyWindow(QMainWindow):
         self._update_pnl_banner()
         self.refresh_view()
 
-    def _update_pnl_banner(self):
-        paired = [t for t in self.trades_all if t.is_paired]
-        total_pnl = sum(t.pnl for t in paired)
-        wins = sum(1 for t in paired if t.pnl > 0)
-        losses = sum(1 for t in paired if t.pnl < 0)
-        draws = sum(1 for t in paired if t.pnl == 0)
-        n_p = len(paired)
-        unpaired_n = sum(1 for t in self.trades_all if not t.is_paired)
+    def _update_pnl_banner(self, cur_time: str = "99:99", cur_close: Optional[float] = None):
+        """Day PnL banner: realized up to cur_time plus unrealized on open lots.
+
+        Unrealized is valued at the last displayed 1-minute close; fees and
+        margin interest are not included.
+        """
+        closes = [c for lot in self.lots_all for c in lot.closes if c.exit_time <= cur_time]
+        realized = sum(c.pnl for c in closes)
+        wins = sum(1 for c in closes if c.pnl > 0)
+        losses = sum(1 for c in closes if c.pnl < 0)
+        draws = sum(1 for c in closes if c.pnl == 0)
+        n_p = len(closes)
+        open_lots = [lot for lot in self.lots_all
+                     if lot.entry_time <= cur_time and lot.remaining_qty(cur_time) > 0]
+        unrealized = (sum(lot.unrealized_pnl(cur_time, cur_close) for lot in open_lots)
+                      if cur_close is not None else 0.0)
+        total_pnl = realized + unrealized
+        unpaired_n = sum(1 for t in self.trades_all if not t.is_paired and t.no != "建")
 
         if not self.execs_all:
             self.pnl_box.setObjectName("pnl_box_flat")
             self.pnl_val.setObjectName("pnl_val_flat")
             self.pnl_val.setText("—")
             self.pnl_sub.setText("約定データなし（1分足のみ表示）")
-        elif n_p == 0:
+        elif n_p == 0 and not open_lots:
             self.pnl_box.setObjectName("pnl_box_flat")
             self.pnl_val.setObjectName("pnl_val_flat")
             self.pnl_val.setText("—")
             self.pnl_sub.setText(f"片側取引 {unpaired_n}件（損益対象外）")
         else:
-            wr = wins / n_p * 100.0
             if total_pnl > 0:
                 self.pnl_box.setObjectName("pnl_box_win")
                 self.pnl_val.setObjectName("pnl_val_win")
-                self.pnl_val.setText(f"{total_pnl:+,.0f} 円")
             elif total_pnl < 0:
                 self.pnl_box.setObjectName("pnl_box_loss")
                 self.pnl_val.setObjectName("pnl_val_loss")
-                self.pnl_val.setText(f"{total_pnl:+,.0f} 円")
             else:
                 self.pnl_box.setObjectName("pnl_box_flat")
                 self.pnl_val.setObjectName("pnl_val_flat")
-                self.pnl_val.setText("0 円")
-            sub = f"{n_p}戦 {wins}勝 {losses}敗"
-            if draws:
-                sub += f" {draws}分"
-            sub += f"  (勝率 {wr:.1f}%)"
+            self.pnl_val.setText(f"{total_pnl:+,.0f} 円" if total_pnl != 0 else "0 円")
+            parts = [f"確定 {realized:+,.0f}円"]
+            if open_lots:
+                parts.append(f"含み {unrealized:+,.0f}円（保有{len(open_lots)}件）")
+            if n_p:
+                wr = wins / n_p * 100.0
+                stat = f"{n_p}戦 {wins}勝 {losses}敗"
+                if draws:
+                    stat += f" {draws}分"
+                stat += f" (勝率 {wr:.1f}%)"
+                parts.append(stat)
             if unpaired_n:
-                sub += f"  +片側{unpaired_n}件"
-            self.pnl_sub.setText(sub)
+                parts.append(f"片側{unpaired_n}件")
+            self.pnl_sub.setText("  ".join(parts))
 
         # Re-polish style so dynamic objectName changes take effect
         for w in (self.pnl_box, self.pnl_val, self.pnl_sub):
@@ -1307,6 +1409,18 @@ class CharteyWindow(QMainWindow):
         self.ma_btn.style().unpolish(self.ma_btn)
         self.ma_btn.style().polish(self.ma_btn)
         self.refresh_view()
+
+    def _on_repay_rule_changed(self, _idx: int):
+        key = self.repay_combo.currentData()
+        if not key or key == self.repay_rule:
+            return
+        self.repay_rule = key
+        self.cfg["repay_rule"] = key
+        save_config(self.cfg)
+        if self.execs_all:
+            self.trades_all, self.lots_all = pair_executions(self.execs_all, self.repay_rule)
+            self._update_pnl_banner()
+            self.refresh_view()
 
     def toggle_daily_candle(self):
         self.show_daily_candle = not self.show_daily_candle
@@ -1518,6 +1632,10 @@ class CharteyWindow(QMainWindow):
 
     def refresh_view(self):
         df_v, tr_v = self._filtered_df_and_trades()
+        if len(df_v) > 0:
+            self._update_pnl_banner(
+                cur_time=df_v.iloc[-1]["time_str"],
+                cur_close=float(df_v.iloc[-1]["close"]))
         self._populate_messages(df_v, tr_v)
         self._draw_chart(df_v, tr_v)
 
@@ -1533,14 +1651,24 @@ class CharteyWindow(QMainWindow):
     def _populate_messages(self, df_v: pd.DataFrame, tr_v: List[TradeItem]):
         self._clear_messages()
         t = THEMES[self.theme_name]
-        self.msg_title.setText(f"トレードログ ({len(tr_v)}件)")
+        self.msg_title.setText("トレードログ")
 
         events = []
         if self.show_auto and len(df_v) > 0:
             for tm, msg in generate_auto_comments(df_v, self.session):
                 events.append((tm, 0, "auto", (tm, msg)))
+        cur_time_ev = df_v.iloc[-1]["time_str"] if len(df_v) > 0 else "99:99"
+        for lot in self.lots_all:
+            if self.session == "am" and lot.entry_time > "11:30":
+                continue
+            if self.session == "pm" and lot.entry_time < "12:30":
+                continue
+            if self.replay_idx is not None and lot.entry_time > cur_time_ev:
+                continue
+            events.append((lot.entry_time, 1, "lot", lot))
         for tr in tr_v:
-            events.append((tr.entry_time, 1, "trade", tr))
+            if not tr.is_paired and tr.no in ("現", "・"):
+                events.append((tr.entry_time, 1, "trade", tr))
         events.sort(key=lambda e: (e[0], e[1]))
 
         if not events:
@@ -1565,31 +1693,57 @@ class CharteyWindow(QMainWindow):
                 lbl.setStyleSheet(f"color: {t['auto_fg']}; font-size: 11px; border: none;")
                 v.addWidget(lbl)
                 self.msg_list_vbox.addWidget(card)
-            else:
-                tr: TradeItem = payload
-                is_still_open_in_replay = (
-                    self.replay_idx is not None and tr.is_paired and tr.exit_time > cur_time
-                )
-                if is_still_open_in_replay:
-                    c_fg = t["accent"]
-                    head_txt = f"{tr.no}  {tr.entry_time}〜  {tr.qty}株"
-                    pnl_txt = "保有中"
-                    detail_txt = f"{tr.entry_side} {fmt_price(tr.entry_price)}円（未決済・リプレイ中）"
-                elif tr.is_paired:
-                    cum += tr.pnl
-                    c_fg = t["win_fg"] if tr.pnl > 0 else (t["loss_fg"] if tr.pnl < 0 else t["muted"])
-                    head_txt = f"{tr.no}  {tr.entry_time}→{tr.exit_time}  {tr.qty}株"
-                    pnl_txt = f"{tr.pnl:+,.0f}円" if tr.pnl != 0 else "0円"
+            elif kind == "lot":
+                lot: LotItem = payload
+                cur_close = float(df_v.iloc[-1]["close"]) if len(df_v) > 0 else None
+                closed_q = lot.closed_qty(cur_time)
+                rem_q = lot.remaining_qty(cur_time)
+                realized = lot.realized_pnl(cur_time)
+                unreal = lot.unrealized_pnl(cur_time, cur_close) if cur_close is not None else 0.0
+                total = realized + unreal
+                cum += realized
+                c_fg = t["win_fg"] if total > 0 else (t["loss_fg"] if total < 0 else t["muted"])
+                head_txt = f"{lot.no}  {lot.entry_time}〜  {lot.qty}株 [{lot.category}]"
+                if rem_q > 0 and closed_q == 0:
+                    pnl_txt = f"含み {unreal:+,.0f}円" if cur_close is not None else "保有中"
                     detail_txt = (
-                        f"{tr.entry_side} {fmt_price(tr.entry_price)} → {tr.exit_side} {fmt_price(tr.exit_price)}  "
-                        f"({tr.diff:+.0f}円)   累計 {cum:+,.0f}円"
+                        f"{lot.entry_side} {fmt_price(lot.entry_price)}円 → 現在 {fmt_price(cur_close)}円"
+                        f"（保有中 {rem_q}株）" if cur_close is not None
+                        else f"{lot.entry_side} {fmt_price(lot.entry_price)}円（保有中 {rem_q}株）"
+                    )
+                elif rem_q > 0:
+                    pnl_txt = f"合計 {total:+,.0f}円"
+                    detail_txt = (
+                        f"{lot.entry_side} {fmt_price(lot.entry_price)}円｜"
+                        f"決済済 {closed_q}株 確定 {realized:+,.0f}円／"
+                        f"残 {rem_q}株 含み {unreal:+,.0f}円（現在 {fmt_price(cur_close)}円）"
+                        if cur_close is not None else
+                        f"{lot.entry_side} {fmt_price(lot.entry_price)}円｜"
+                        f"決済済 {closed_q}株 確定 {realized:+,.0f}円／残 {rem_q}株 保有中"
                     )
                 else:
-                    c_fg = t["warn_fg"]
-                    head_txt = f"[{tr.category}]  {tr.entry_time}  {tr.qty}株"
-                    pnl_txt = "片側"
-                    detail_txt = f"{tr.entry_side} {fmt_price(tr.entry_price)}円（損益対象外）"
-
+                    last_exit = max(c.exit_time for c in lot.closes)
+                    head_txt = f"{lot.no}  {lot.entry_time}→{last_exit}  {lot.qty}株 [{lot.category}]"
+                    pnl_txt = f"{realized:+,.0f}円" if realized != 0 else "0円"
+                    if len(lot.closes) == 1:
+                        c0 = lot.closes[0]
+                        diff = c0.pnl / c0.qty if c0.qty else 0.0
+                        detail_txt = (
+                            f"{lot.entry_side} {fmt_price(lot.entry_price)} → {c0.exit_side} {fmt_price(c0.exit_price)}  "
+                            f"({diff:+.0f}円)   累計 {cum:+,.0f}円"
+                        )
+                    else:
+                        detail_txt = (
+                            f"{lot.entry_side} {fmt_price(lot.entry_price)}円 → 返済{len(lot.closes)}回で全決済"
+                            f"   累計 {cum:+,.0f}円"
+                        )
+            else:
+                tr: TradeItem = payload
+                c_fg = t["warn_fg"]
+                head_txt = f"[{tr.category}]  {tr.entry_time}  {tr.qty}株"
+                pnl_txt = "片側"
+                detail_txt = f"{tr.entry_side} {fmt_price(tr.entry_price)}円（損益対象外）"
+            if kind != "auto":
                 card = QFrame()
                 card.setMinimumHeight(46)
                 card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
