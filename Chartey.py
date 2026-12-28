@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Chartey — 今日のトレードを振り返ろう（v0.4.1）
+Chartey — 今日のトレードを振り返ろう（v0.4.2）
 松井証券（新お客様サイト 株式チャートCSV / 株式注文照会CSV）特化
 1分足リプレイ＆トレード振り返りツール
 """
@@ -844,7 +844,7 @@ class CharteyWindow(QMainWindow):
         self.timer.timeout.connect(self._on_replay_tick)
 
         self.icon_path = resolve_icon_path()
-        self.setWindowTitle("Chartey v0.4.1 — 今日のトレードを振り返ろう")
+        self.setWindowTitle("Chartey v0.4.2 — 今日のトレードを振り返ろう")
         if self.icon_path:
             self.setWindowIcon(QIcon(self.icon_path))
         self.resize(1460, 880)
@@ -2195,7 +2195,19 @@ class CharteyWindow(QMainWindow):
 
 def main():
     folder = sys.argv[1] if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]) else None
+    # Windows: give the process its own AppUserModelID so the taskbar shows
+    # Chartey's icon instead of grouping it under the Python/PyInstaller host.
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("tmnet7.chartey")
+        except Exception:
+            pass
     app = QApplication(sys.argv)
+    app.setApplicationName("Chartey")
+    _icon = resolve_icon_path()
+    if _icon:
+        app.setWindowIcon(QIcon(_icon))
     win = CharteyWindow(initial_folder=folder)
     win.show()
     sys.exit(app.exec())
