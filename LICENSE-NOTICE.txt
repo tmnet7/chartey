@@ -1,0 +1,39 @@
+Chartey の配布について (ライセンス案内)
+========================================
+
+■ Chartey 本体について
+Chartey のソースコードは MIT License で公開されています。
+全文は同梱の LICENSE を参照してください。
+
+■ Chartey.exe に同梱されている部品とライセンス
+Releases で配布している Chartey.exe は PyInstaller の onefile 形式で、
+Python 本体と以下のオープンソース部品を exe の中に同梱しています。
+そのため、利用者の PC に Python や各ライブラリを入れる必要はありません。
+起動時に一時フォルダへ展開してから動作するため、初回起動は少し時間がかかります。
+
+これらの部品は Chartey 本体とは別のライセンスで配布されています。
+
+1. Qt / PySide6 (GUI ライブラリ) — GNU LGPL v3
+   - ライセンス全文: 同梱の LGPL-3.0.txt を参照。
+   - ソースコード入手先:
+     Qt: https://download.qt.io/
+     PySide6: https://code.qt.io/cgit/pyside/pyside-setup.git/
+     PySide6 (PyPI): https://pypi.org/project/PySide6/
+   - なお Qt には OpenSSL 等のサードパーティ製ライブラリも同梱されており、
+     それぞれのライセンスが適用されます。
+
+2. matplotlib (グラフ描画) — Matplotlib License (PSF ベース)
+   - https://matplotlib.org/stable/project/license.html
+
+3. pandas (データ処理) — BSD 3-Clause License
+   - https://github.com/pandas-dev/pandas/blob/main/LICENSE
+
+4. NumPy (数値計算) — BSD 3-Clause License
+   - https://numpy.org/doc/stable/license.html
+
+5. Python 本体 — Python Software Foundation License
+   - https://docs.python.org/3/license.html
+
+■ ソースコードから実行・ビルドする場合
+requirements.txt の部品を pip で導入してください。
+exe のビルド方法は .github/workflows/release.yml を参照してください。

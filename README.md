@@ -95,6 +95,8 @@ flowchart LR
 1. [Releases ページ](https://github.com/tmnet7/chartey/releases) から最新の `Chartey.exe`（Pre-release）をダウンロードします。
 2. `Chartey.exe` をダブルクリックして起動します。
    - 個人ビルド（未署名）のため Windows Defender SmartScreen の警告が出た場合は、**「詳細情報」→「実行」** を押してください。
+   - `Chartey.exe` は PyInstaller の onefile 形式で、**Python 本体と PySide6（Qt）・matplotlib・pandas・NumPy を exe の中に同梱**しています。利用者の PC に Python や各ライブラリを入れる必要はありません（その分ファイルサイズは約 90MB あります）。
+   - 起動時に一時フォルダへ中身を展開してから動作するため、初回起動は少し時間がかかります。
 
 ### 2. ソースコードから実行（開発者向け）
 
@@ -128,6 +130,7 @@ python Chartey.py
 - 本ソフトウェアは開発中のプロトタイプです。ソースコードのほか、GitHub Actions で自動ビルドした Windows 向け試用版 `.exe` を [Releases](https://github.com/tmnet7/chartey/releases)（Pre-release）で公開しています。
 
 ### ライセンス
-- MIT License（`LICENSE` を参照）
+- Chartey 本体: MIT License（`LICENSE` を参照）
+- `Chartey.exe` には Python 本体と PySide6（Qt）・matplotlib・pandas・NumPy が同梱されており、それぞれのライセンスが適用されます（Qt / PySide6 は GNU LGPL v3）。詳細は `LICENSE-NOTICE.txt` と `LGPL-3.0.txt` を参照してください。
 
 </details>
