@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Chartey — 今日のトレードを振り返ろう（v0.4.0）
+Chartey — 今日のトレードを振り返ろう（v0.4.1）
 松井証券（新お客様サイト 株式チャートCSV / 株式注文照会CSV）特化
 1分足リプレイ＆トレード振り返りツール
 """
@@ -706,7 +706,7 @@ class FolderPickerDialog(QDialog):
                 selection-background-color: {t['accent']}; selection-color: #FFFFFF;
                 outline: 0;
             }}
-            QTreeView::item {{ padding: 4px 2px; }}
+            QTreeView::item {{ padding: 4px 2px; color: {t['text']}; }}
             QPushButton {{
                 background: {t['card']}; color: {t['text']};
                 border: 1px solid {t['border']}; border-radius: 6px;
@@ -844,7 +844,7 @@ class CharteyWindow(QMainWindow):
         self.timer.timeout.connect(self._on_replay_tick)
 
         self.icon_path = resolve_icon_path()
-        self.setWindowTitle("Chartey v0.4.0 — 今日のトレードを振り返ろう")
+        self.setWindowTitle("Chartey v0.4.1 — 今日のトレードを振り返ろう")
         if self.icon_path:
             self.setWindowIcon(QIcon(self.icon_path))
         self.resize(1460, 880)
@@ -1203,6 +1203,17 @@ class CharteyWindow(QMainWindow):
             QSplitter::handle {{ background: {t['bg']}; }}
         """)
         self.theme_btn.setText("ライト" if self.theme_name == "dark" else "ダーク")
+        popup_qss = f"""
+            QAbstractItemView {{
+                background: {t['panel']}; color: {t['text']};
+                border: 1px solid {t['border']};
+                selection-background-color: {t['accent']}; selection-color: #FFFFFF;
+                outline: 0;
+            }}
+            QAbstractItemView::item {{ padding: 5px 8px; color: {t['text']}; }}
+        """
+        for cb in self.findChildren(QComboBox):
+            cb.view().setStyleSheet(popup_qss)
 
     def toggle_theme(self):
         self.theme_name = "light" if self.theme_name == "dark" else "dark"
