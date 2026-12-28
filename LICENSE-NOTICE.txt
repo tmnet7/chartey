@@ -6,10 +6,11 @@ Chartey のソースコードは MIT License で公開されています。
 全文は同梱の LICENSE を参照してください。
 
 ■ Chartey.exe に同梱されている部品とライセンス
-Releases で配布している Chartey.exe は PyInstaller の onefile 形式で、
-Python 本体と以下のオープンソース部品を exe の中に同梱しています。
+Releases で配布している ZIP 版は PyInstaller の onedir 形式で、
+Python 本体と以下のオープンソース部品を同梱しています。
 そのため、利用者の PC に Python や各ライブラリを入れる必要はありません。
-起動時に一時フォルダへ展開してから動作するため、初回起動は少し時間がかかります。
+Qt の DLL は _internal フォルダに別ファイルとして入っているため、
+利用者が Qt/PySide6 を差し替えることができます。
 
 これらの部品は Chartey 本体とは別のライセンスで配布されています。
 

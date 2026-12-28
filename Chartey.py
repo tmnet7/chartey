@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Chartey — 今日のトレードを振り返ろう（v0.4.3）
+Chartey — 今日のトレードを振り返ろう（v1.0）
 松井証券（新お客様サイト 株式チャートCSV / 株式注文照会CSV）特化
 1分足リプレイ＆トレード振り返りツール
 """
@@ -850,7 +850,7 @@ class CharteyWindow(QMainWindow):
         self.timer.timeout.connect(self._on_replay_tick)
 
         self.icon_path = resolve_icon_path()
-        self.setWindowTitle("Chartey v0.4.3 — 今日のトレードを振り返ろう")
+        self.setWindowTitle("Chartey v1.0 — 今日のトレードを振り返ろう")
         if self.icon_path:
             self.setWindowIcon(QIcon(self.icon_path))
         self.resize(1460, 880)

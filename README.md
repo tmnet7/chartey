@@ -7,18 +7,16 @@
   松井証券（お客様サイト）からダウンロードした CSV を所定のフォルダに入れるだけで、1分足チャート上に自分の売買をそのまま描いてリプレイできる Windows 向けデスクトップアプリです。
 </p>
 
-> [!WARNING]
-> **このソフトウェアは開発途中で、現状はプロトタイプ（Pre-release）です。**  
-> 仕様や画面は今後大きく変わる可能性があります。試用版の Windows 実行ファイル（`Chartey.exe`）は [Releases](https://github.com/tmnet7/chartey/releases) からお試しいただけます。
+> Windows 向け ZIP 版（Python 不要）は [Releases](https://github.com/tmnet7/chartey/releases) からダウンロードできます。
 
 ## 画面イメージ
 
 <p align="center">
-  <img src="assets/screenshot-dark.png" alt="Chartey ダークテーマ（7203 トヨタ 実データ）" width="900">
+  <img src="assets/screenshot-dark.png" alt="Chartey ダークテーマ（9984 ソフトバンクグループ 実データ・リプレイ中）" width="900">
 </p>
 
 <p align="center">
-  <img src="assets/screenshot-light.png" alt="Chartey ライトテーマ（8306 三菱ＵＦＪ 実データ）" width="900">
+  <img src="assets/screenshot-light.png" alt="Chartey ライトテーマ（9984 ソフトバンクグループ 実データ・リプレイ中）" width="900">
 </p>
 
 ## 主な特徴
@@ -85,19 +83,18 @@ flowchart LR
 | 1分足チャート | 【日本株】－【株式チャート】（1分足） | UTF-8 / UTF-8 BOM / CP932 自動判別 | 5桁コード（例: `83060`）を自動で4桁化。始値・高値・安値・終値のいずれかが 0 以下の足（`15:25〜15:29` の 0 円足など）は自動除外 |
 | 取引履歴（注文照会） | 【日本株】－【株式注文照会】 | UTF-8 / UTF-8 BOM / CP932 自動判別 | 21列 CSV（分単位の `約定時間` あり）。`新規`/`返済` を信用区分（一日／半年／無期限）×買建・売建別プールで、選択した返済ルールにより自動ペアリング。未決済建玉は「建」、現物等は「現」、対応建玉なしの返済は片側表示 |
 
-**現在の仕様・制約（プロトタイプ版）：**
+**現在の仕様・制約：**
 - スキャン対象は指定フォルダ直下の `*.csv` のみです（サブフォルダは探索しません）。
 - 前場／後場の表示絞り込みは入口時刻基準のため、前場に建てて後場に返済した取引は前場表示側に含まれます。
 - `~/.chartey_config.json` に保存されるのは **フォルダパス**、**テーマ（ダーク／ライト）**、**返済ルール** です（表示トグル・セッション・再生速度・ズーム・分割幅は起動ごとに初期値へ戻ります）。
 
 ## 起動方法
 
-### 1. Windows 用実行ファイル（`.exe`）で起動（おすすめ・Python 不要）
-1. [Releases ページ](https://github.com/tmnet7/chartey/releases) から最新の `Chartey.exe`（Pre-release）をダウンロードします。
-2. `Chartey.exe` をダブルクリックして起動します。
+### 1. Windows 用 ZIP 版で起動（おすすめ・Python 不要）
+1. [Releases ページ](https://github.com/tmnet7/chartey/releases) から最新の `Chartey-v1.0.zip` をダウンロードして展開します。
+2. 展開した `Chartey` フォルダの中の `Chartey.exe` をダブルクリックして起動します（フォルダごと好きな場所へ置いてください。`_internal` フォルダは消さないでください）。
    - 個人ビルド（未署名）のため Windows Defender SmartScreen の警告が出た場合は、**「詳細情報」→「実行」** を押してください。
-   - `Chartey.exe` は PyInstaller の onefile 形式で、**Python 本体と PySide6（Qt）・matplotlib・pandas・NumPy を exe の中に同梱**しています。利用者の PC に Python や各ライブラリを入れる必要はありません（その分ファイルサイズは約 90MB あります）。
-   - 起動時に一時フォルダへ中身を展開してから動作するため、初回起動は少し時間がかかります。
+   - ZIP には **Python 本体と PySide6（Qt）・matplotlib・pandas・NumPy を同梱**しています。利用者の PC に Python や各ライブラリを入れる必要はありません。
 
 ### 2. ソースコードから実行（開発者向け）
 
@@ -128,10 +125,10 @@ python Chartey.py
 - 選択したフォルダパス、テーマ、返済ルール設定のみを `~/.chartey_config.json` に保存します。
 
 ### 配布形態について
-- 本ソフトウェアは開発中のプロトタイプです。ソースコードのほか、GitHub Actions で自動ビルドした Windows 向け試用版 `.exe` を [Releases](https://github.com/tmnet7/chartey/releases)（Pre-release）で公開しています。
+- ソースコードのほか、GitHub Actions で自動ビルドした Windows 向け ZIP 版（onedir 形式）を [Releases](https://github.com/tmnet7/chartey/releases) で公開しています。
 
 ### ライセンス
 - Chartey 本体: MIT License（`LICENSE` を参照）
-- `Chartey.exe` には Python 本体と PySide6（Qt）・matplotlib・pandas・NumPy が同梱されており、それぞれのライセンスが適用されます（Qt / PySide6 は GNU LGPL v3）。詳細は `LICENSE-NOTICE.txt` と `LGPL-3.0.txt` を参照してください。
+- ZIP 版には Python 本体と PySide6（Qt）・matplotlib・pandas・NumPy が同梱されており、それぞれのライセンスが適用されます（Qt / PySide6 は GNU LGPL v3。Qt の DLL は `_internal` フォルダに別ファイルとして入っているため差し替え可能です）。詳細は ZIP 内の `LICENSE-NOTICE.txt` と `LGPL-3.0.txt` を参照してください。
 
 </details>
